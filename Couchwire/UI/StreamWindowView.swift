@@ -23,7 +23,7 @@ struct StreamWindowView: View {
 			.frame(minWidth: 640, minHeight: 360)
 			.overlay {
 				if let session = model.session {
-					VideoLayerView(layer: session.displayLayer, stats: session.statsCollector)
+					VideoLayerView(layer: session.displayLayer, stats: session.statsCollector, upscaler: session.upscaler)
 						// A quiet retry swaps in a new session with its own layer: build a fresh view for it,
 						// or the window keeps the old, empty layer and stays black.
 						.id(ObjectIdentifier(session))
@@ -412,10 +412,12 @@ private struct PINPrompt: View {
 struct VideoLayerView: NSViewRepresentable {
 	let layer: AVSampleBufferDisplayLayer
 	let stats: StreamStats
+	let upscaler: Upscaler?
 
 	func makeNSView(context: Context) -> NSView {
 		let view = LayerHostView()
 		view.stats = stats
+		view.upscaler = upscaler
 		view.wantsLayer = true
 		view.layer = CALayer()
 		view.layer?.backgroundColor = .black
@@ -429,7 +431,22 @@ struct VideoLayerView: NSViewRepresentable {
 
 	final class LayerHostView: NSView {
 		var stats: StreamStats?
+		var upscaler: Upscaler?
 		private var displayLink: CADisplayLink?
+
+		// MetalFX scales frames to the view's size in real pixels.
+		override func setFrameSize(_ newSize: NSSize) {
+			super.setFrameSize(newSize)
+			reportSize()
+		}
+		override func viewDidChangeBackingProperties() {
+			super.viewDidChangeBackingProperties()
+			reportSize()
+		}
+		private func reportSize() {
+			let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+			upscaler?.setTarget(width: Int(bounds.width * scale), height: Int(bounds.height * scale))
+		}
 
 		override var isOpaque: Bool { true }
 		override var acceptsFirstResponder: Bool { true }
@@ -443,6 +460,7 @@ struct VideoLayerView: NSViewRepresentable {
 			displayLink?.invalidate()
 			displayLink = nil
 			guard window != nil else { return }
+			reportSize()
 			// Tracks the refresh cadence of whichever display the window is on, so we can
 			// tell how long each decoded frame waits for the next refresh.
 			let link = displayLink(target: self, selector: #selector(tick(_:)))

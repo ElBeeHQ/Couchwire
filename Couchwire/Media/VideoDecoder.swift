@@ -32,13 +32,17 @@ final class VideoDecoder: @unchecked Sendable {
 	/// When set, frames are timed to play out evenly instead of shown the moment they decode.
 	/// Needs the display layer's control timebase to run on the host clock.
 	private let pacer: FramePacer?
+	/// MetalFX upscaling to the window's pixel size, when switched on.
+	private let upscaler: Upscaler?
 
-	init(codec: Codec, hdr: Bool = false, renderer: AVSampleBufferVideoRenderer, stats: StreamStats, pacer: FramePacer? = nil) {
+	init(codec: Codec, hdr: Bool = false, renderer: AVSampleBufferVideoRenderer, stats: StreamStats, pacer: FramePacer? = nil,
+		 upscaler: Upscaler? = nil) {
 		self.codec = codec
 		self.hdr = hdr
 		self.renderer = renderer
 		self.stats = stats
 		self.pacer = pacer
+		self.upscaler = upscaler
 	}
 
 	deinit {
@@ -50,6 +54,8 @@ final class VideoDecoder: @unchecked Sendable {
 	/// Called on libchiaki's receive thread. Returns false to signal a corrupt frame.
 	func decode(_ data: UnsafeBufferPointer<UInt8>) -> Bool {
 		if renderer.status == .failed {
+			// An upscaled frame the layer can't show would fail every time: go back to plain frames.
+			if upscaler?.enabled == true { upscaler?.displayRefused() }
 			log.error("Renderer failed: \(String(describing: self.renderer.error)); flushing")
 			renderer.flush()
 			return recover()
@@ -131,20 +137,32 @@ final class VideoDecoder: @unchecked Sendable {
 		}
 		if firstFrame { logFrame(imageBuffer) }
 
+		var showAt = pts
+		var at = decodedAt
+		if let pacer {
+			at = pacer.schedule(decodedAt: decodedAt)
+			stats.frameScheduled(leadMs: (at - decodedAt) * 1000)
+			showAt = CMTime(seconds: at, preferredTimescale: 1_000_000_000)
+		}
+		let started = CACurrentMediaTime()
+		let upscaling = upscaler?.upscale(imageBuffer) { [weak self] scaled, readyAt in
+			guard let self else { return }
+			self.stats.frameUpscaled(ms: (readyAt - started) * 1000)
+			// Not before the GPU has finished with it.
+			let shownAt = max(at, readyAt)
+			self.present(scaled, at: shownAt, pts: self.pacer != nil ? CMTime(seconds: shownAt, preferredTimescale: 1_000_000_000) : pts)
+		} ?? false
+		if !upscaling { present(imageBuffer, at: at, pts: showAt) }
+	}
+
+	/// Hands a frame to the display layer, due at host time `at` (`pts` on the layer's clock).
+	private func present(_ imageBuffer: CVImageBuffer, at: CFTimeInterval, pts: CMTime) {
 		var format: CMVideoFormatDescription?
 		guard CMVideoFormatDescriptionCreateForImageBuffer(
 			allocator: kCFAllocatorDefault, imageBuffer: imageBuffer, formatDescriptionOut: &format) == noErr,
 			let format else { return }
-		var showAt = pts
-		if let pacer {
-			let at = pacer.schedule(decodedAt: decodedAt)
-			stats.frameScheduled(leadMs: (at - decodedAt) * 1000)
-			stats.frameShown(at: at)
-			showAt = CMTime(seconds: at, preferredTimescale: 1_000_000_000)
-		} else {
-			stats.frameShown(at: decodedAt)
-		}
-		var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: showAt, decodeTimeStamp: .invalid)
+		stats.frameShown(at: at)
+		var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: pts, decodeTimeStamp: .invalid)
 		var sample: CMSampleBuffer?
 		guard CMSampleBufferCreateReadyWithImageBuffer(
 			allocator: kCFAllocatorDefault, imageBuffer: imageBuffer, formatDescription: format,

@@ -59,6 +59,15 @@ final class StreamSession {
 		didSet { pacer?.mode = smoothing.resolved(for: link) }
 	}
 	@ObservationIgnored private let pacer: FramePacer?
+	/// MetalFX upscaling of each frame to the window's pixel size. Nil if this Mac can't.
+	@ObservationIgnored let upscaler: Upscaler?
+	/// Whether frames are upscaled with MetalFX. Changing it applies straight away.
+	var upscale: Bool {
+		didSet {
+			upscaler?.enabled = upscale
+			Self.timing.notice("MetalFX upscaling \(self.upscale ? "on" : "off", privacy: .public) after \(self.elapsed, privacy: .public) s")
+		}
+	}
 	/// The stream is stuttering now (most of the last 10 s); the window offers lower quality. Clears once it recovers.
 	private(set) var struggling = false
 	/// Why, once `struggling`.
@@ -134,7 +143,7 @@ final class StreamSession {
 	@ObservationIgnored private let connecting = DispatchGroup()
 
 	init(console: RegisteredConsole, keys: ConsoleKeys, settings: StreamSettings, link: ConnectionQuality.Link,
-		 automaticQuality: Bool, smoothing: SmoothingMode, internet: InternetTarget? = nil) {
+		 automaticQuality: Bool, smoothing: SmoothingMode, upscale: Bool = false, internet: InternetTarget? = nil) {
 		self.console = console
 		self.internet = internet
 		self.settings = settings
@@ -142,6 +151,10 @@ final class StreamSession {
 		let home = link == .homeWired || link == .homeWireless
 		self.automaticQuality = automaticQuality
 		self.smoothing = smoothing
+		self.upscale = upscale
+		let upscaler = Upscaler(hdr: settings.codec == .hevcHDR)
+		upscaler?.enabled = upscale
+		self.upscaler = upscaler
 		// Frames carry host-clock times to show at, so the layer's clock must be the host clock. Always
 		// set up, so smoothing can be switched on and off mid-stream.
 		if let timebase = try? CMTimebase(sourceClock: .hostTimeClock) {
@@ -165,7 +178,7 @@ final class StreamSession {
 		media = MediaSink(
 			decoder: VideoDecoder(codec: settings.codec.isHEVC ? .hevc : .h264, hdr: settings.codec == .hevcHDR,
 								  renderer: displayLayer.sampleBufferRenderer, stats: collector,
-								  pacer: pacer),
+								  pacer: pacer, upscaler: upscaler),
 			stats: collector)
 		media.owner = self
 		media.audio.minimumLatency = home ? 0.02 : 0.06
@@ -591,15 +604,16 @@ final class StreamSession {
 	private func logStats(_ s: StreamStats.Snapshot) {
 		statsTicks += 1
 		guard statsTicks % 20 == 0 else { return }
-		let line = String(format: "%3.0fs %@ %@ %dfps %.0fMbps | total %.1f = controller %.1f + network %.1f + decode %.1f + smoothing %.1f + display %.1f ms (%.0f Hz) | jitter %.1f ms, loss %.1f%%, late %.0f%%, lost %d (%d recent), audio %.0f ms %d gaps (%d recent), %.0f fps, %.1f Mbps, %@ %@",
+		let line = String(format: "%3.0fs %@ %@ %dfps %.0fMbps | total %.1f = controller %.1f + network %.1f + decode %.1f + smoothing %.1f + upscale %.1f + display %.1f ms (%.0f Hz) | jitter %.1f ms, loss %.1f%%, late %.0f%%, lost %d (%d recent), audio %.0f ms %d gaps (%d recent), %.0f fps, %.1f Mbps, %@ %@",
 			Double(statsTicks) / 2, link.rawValue, settings.resolution.rawValue, settings.fps, Double(settings.bitrate) / 1000,
-			s.observedMs, s.controllerMs, s.networkRttMs, s.decodeAvgMs, s.smoothingMs, s.displayWaitAvgMs, s.refreshHz,
+			s.observedMs, s.controllerMs, s.networkRttMs, s.decodeAvgMs, s.smoothingMs, s.upscaleMs, s.displayWaitAvgMs, s.refreshHz,
 			s.pingJitterMs, s.packetLoss * 100, s.lateFrameRatio * 100, s.framesLost, s.recentFramesLost,
 			s.audioBufferMs, s.audioGaps, s.recentAudioGaps, s.fps, s.bitrateMbps, s.codec, s.dynamicRange.isEmpty ? "?" : s.dynamicRange)
 		let smoothingNote = pacer.map { $0.mode == .automatic ? ($0.steppedUp ? "automatic, steadiest" : "automatic, balanced") : $0.mode.rawValue } ?? "none"
 		let shieldNote = shieldOn ? String(format: ", shield %@ (%u hidden, PS5 target %.1f Mbps)",
 			lastNet.shield_passing ? "passing" : "hiding", lastNet.shield_hidden, Double(lastNet.console_target_bitrate) / 1_000_000) : ""
-		Self.timing.notice("Stats \(line, privacy: .public), smoothing \(smoothingNote, privacy: .public)\(shieldNote, privacy: .public)")
+		let upscaleNote = upscaler == nil ? "unavailable" : !(upscaler?.enabled ?? false) ? "off" : upscaler?.output.isEmpty == false ? "MetalFX to \(upscaler!.output)\(upscaler!.direct ? "" : " with a copy") (GPU \(String(format: "%.1f", upscaler!.gpuMs)) ms)" : "on, window not bigger"
+		Self.timing.notice("Stats \(line, privacy: .public), smoothing \(smoothingNote, privacy: .public), upscale \(upscaleNote, privacy: .public)\(shieldNote, privacy: .public)")
 	}
 
 	/// How the stream went, for automatic quality to learn from. Nil if it was too short to tell.

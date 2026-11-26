@@ -38,6 +38,10 @@ struct StatsOverlay: View {
 				item("Frame rate", String(format: "%.0f fps", stats.fps),
 					 "Frames arriving each second. It should hold steady at the stream’s 30 or 60 fps.",
 					 warn: stats.fps > 1 && (stats.fps < 28 || (stats.fps > 32 && stats.fps < 57)))
+				if stats.upscaleMs > 0 {
+					item("Upscaling", ms(stats.upscaleMs),
+						 "MetalFX rebuilding each frame at your window’s full resolution.", warn: stats.upscaleMs > 4)
+				}
 				if stats.smoothingMs > 0.5 {
 					item("Smoothing", ms(stats.smoothingMs),
 						 "Frames held back so they play evenly despite an uneven network.", warn: stats.smoothingMs > 30)
@@ -108,10 +112,11 @@ struct StatsOverlay: View {
 			("Network", stats.networkRttMs, .blue, "There and back over your network"),
 			("Decode", stats.decodeAvgMs, .cyan, "Your Mac unpacking the frame"),
 			("Smoothing", stats.smoothingMs, .teal, "Evening out uneven arrival"),
+			("Upscaling", stats.upscaleMs, .mint, "MetalFX sharpening the frame"),
 			("Display", stats.displayWaitAvgMs, .green, "Waiting for the screen’s next refresh"),
 		]
 		// Smoothing only appears while it's holding frames back.
-		return all.filter { $0.0 != "Smoothing" || $0.1 >= 0.5 }
+		return all.filter { ($0.0 != "Smoothing" || $0.1 >= 0.5) && ($0.0 != "Upscaling" || $0.1 > 0) }
 	}
 
 	private var rateNote: String {

@@ -28,6 +28,8 @@ final class StreamStats: @unchecked Sendable {
 		var lateFrameRatio: Double = 0
 		/// How long smoothing held frames back, on average.
 		var smoothingMs: Double = 0
+		/// MetalFX upscaling time per frame, on average (0 when off).
+		var upscaleMs: Double = 0
 		/// Audio held in reserve against uneven arrival, and the gaps heard when it ran dry.
 		var audioBufferMs: Double = 0
 		var audioGaps = 0
@@ -64,7 +66,7 @@ final class StreamStats: @unchecked Sendable {
 		/// Controller polling plus our handling.
 		var controllerMs: Double { controllerPollMs + inputAvgMs }
 		/// Mac-side latency: from the whole frame arriving to it being on screen.
-		var clientMs: Double { decodeAvgMs + smoothingMs + displayWaitAvgMs }
+		var clientMs: Double { decodeAvgMs + smoothingMs + upscaleMs + displayWaitAvgMs }
 		/// Everything we can measure from button to photon: our input handling, the network
 		/// both ways (input up, video down) and the client side. Excludes the PS5's own game
 		/// frame and capture/encode time, which no client can see.
@@ -103,6 +105,8 @@ final class StreamStats: @unchecked Sendable {
 		var reports = 0
 		var leadSum: Double = 0
 		var leadCount = 0
+		var upscaleSum: Double = 0
+		var upscaleCount = 0
 	}
 
 	/// The stream's frame rate, for spotting late frames.
@@ -127,6 +131,14 @@ final class StreamStats: @unchecked Sendable {
 			let latest = history.count < Self.historyLength ? history.count - 1
 				: (historyHead + Self.historyLength - 1) % Self.historyLength
 			history[latest].shownIntervalMs = (at - lastShown) * 1000
+		}
+	}
+
+	/// MetalFX took this long to upscale a frame.
+	func frameUpscaled(ms: Double) {
+		locked {
+			window.upscaleSum += ms
+			window.upscaleCount += 1
 		}
 	}
 
@@ -254,6 +266,7 @@ final class StreamStats: @unchecked Sendable {
 				s.lateFrameRatio = Double(w.intervals.filter { $0 > beat * 2 }.count) / Double(w.intervals.count)
 			}
 			s.smoothingMs = w.leadCount > 0 ? w.leadSum / Double(w.leadCount) : 0
+			s.upscaleMs = w.upscaleCount > 0 ? w.upscaleSum / Double(w.upscaleCount) : 0
 			s.refreshHz = vsyncDuration > 0 ? 1 / vsyncDuration : 0
 			s.framesLost = framesLostTotal
 			s.decodeErrors = decodeErrorsTotal

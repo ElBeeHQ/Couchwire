@@ -46,6 +46,14 @@ final class AppModel {
 		// Earlier builds had an on/off switch.
 		return UserDefaults.standard.object(forKey: "smoothing") as? Bool == false ? .off : .automatic
 	}
+	/// Upscale each frame to the window's real pixel size with MetalFX, for a sharper picture.
+	var upscale: Bool = UserDefaults.standard.bool(forKey: "metalFXUpscale") {
+		didSet {
+			if !Self.isDemo { UserDefaults.standard.set(upscale, forKey: "metalFXUpscale") }
+			// Applies to the stream that's playing, so you can compare.
+			session?.upscale = upscale
+		}
+	}
 	/// Whether a PSN sign-in is stored for internet play.
 	private(set) var psnSignedIn = false
 	private(set) var session: StreamSession?
@@ -324,7 +332,7 @@ final class AppModel {
 		let reask = reconnecting != nil
 			|| streamEnded[console.hostID].map { ContinuousClock.now - $0 < Self.releaseWindow } == true
 		let s = StreamSession(console: current, keys: keys, settings: streamSettings(link, ceiling: ceiling), link: link,
-							  automaticQuality: autoQuality, smoothing: smoothing,
+							  automaticQuality: autoQuality, smoothing: smoothing, upscale: upscale,
 							  internet: .init(accessToken: token, deviceID: deviceID, forcePortGuessing: forcePortGuessing,
 											  skipRouterSearch: link == .internetMobile, reaskConsole: reask))
 		s.onConnectionLost = { [weak self] in self?.streamLost($0) }
@@ -364,7 +372,7 @@ final class AppModel {
 		if let address { current.lastAddress = address }
 		let link = ConnectionQuality.currentLink(internet: address != nil)
 		let s = StreamSession(console: current, keys: keys, settings: streamSettings(link, ceiling: ceiling), link: link,
-							  automaticQuality: autoQuality, smoothing: smoothing)
+							  automaticQuality: autoQuality, smoothing: smoothing, upscale: upscale)
 		if let address {
 			s.unreachableHint = "Couldn’t reach \(console.nickname) at \(address). Check that your router forwards the PS5’s ports (9295 TCP and UDP, and 9296, 9297 and 9302 UDP) to it, and that the address is your home’s current one."
 		}

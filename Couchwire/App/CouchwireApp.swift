@@ -61,6 +61,8 @@ struct CouchwireApp: App {
 					.disabled(model.session == nil)
 				Toggle("Show Performance Stats", isOn: $showStats)
 					.keyboardShortcut("i", modifiers: [.command, .option])
+				Toggle("MetalFX Upscaling", isOn: $model.upscale)
+					.keyboardShortcut("u", modifiers: [.command, .control])
 				Button(model.session?.micOn == true ? "Turn Microphone Off" : "Turn Microphone On") {
 					model.session?.toggleMicrophone()
 				}

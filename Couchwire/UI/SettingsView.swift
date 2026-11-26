@@ -48,6 +48,7 @@ struct SettingsView: View {
 				Picker("Smoothing", selection: $model.smoothing) {
 					ForEach(SmoothingMode.allCases) { Text($0.name).tag($0) }
 				}
+				Toggle("Sharpen with MetalFX upscaling", isOn: $model.upscale)
 			} footer: {
 				Text(videoFooter)
 					.font(.caption)
