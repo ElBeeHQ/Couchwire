@@ -74,6 +74,11 @@ struct StreamWindowView: View {
 						dismiss: { session.strugglingDismissed = true })
 					.padding(24)
 					.transition(.move(edge: .bottom).combined(with: .opacity))
+				} else if let session = model.session, session.phase == .streaming, session.peerWiFiCausing,
+						  !session.peerWiFiDismissed {
+					PeerWiFiBanner(dismiss: { session.peerWiFiDismissed = true })
+						.padding(24)
+						.transition(.move(edge: .bottom).combined(with: .opacity))
 				} else if let session = model.session, session.phase == .streaming, session.pictureSoft,
 						  !session.softDismissed {
 					SharpenBanner(
@@ -262,7 +267,7 @@ private struct StrugglingBanner: View {
 				Text("Your connection is struggling").font(.headline)
 				Text((reason == .loss ? "Video is getting lost on the way." : "Frames are arriving late and unevenly.")
 					 + " Lower the quality for a smoother picture. The stream restarts, which takes a few seconds."
-					 + (airDrop ? " AirDrop can also cause this: try turning it off in Control Centre." : ""))
+					 + (airDrop ? " AirDrop, or an app that finds nearby devices, can also cause this: try turning AirDrop off in Control Centre and quitting such apps." : ""))
 					.font(.callout)
 					.foregroundStyle(.secondary)
 					.fixedSize(horizontal: false, vertical: true)
@@ -278,6 +283,38 @@ private struct StrugglingBanner: View {
 			.help("Keep this quality")
 			.accessibilityLabel("Dismiss")
 			.accessibilityHint("Keep this quality")
+		}
+		.padding(16)
+		.frame(maxWidth: 560)
+		.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+		.environment(\.colorScheme, .dark)
+	}
+}
+
+/// Loss keeps starting while another app uses AirDrop's peer-to-peer Wi-Fi.
+private struct PeerWiFiBanner: View {
+	let dismiss: () -> Void
+
+	var body: some View {
+		HStack(spacing: 14) {
+			Image(systemName: "wifi.exclamationmark")
+				.font(.title2)
+				.foregroundStyle(.orange)
+			VStack(alignment: .leading, spacing: 2) {
+				Text("Another app is interrupting your Wi-Fi").font(.headline)
+				Text("The stream stutters each time something on your Mac looks for nearby devices over AirDrop’s Wi-Fi. Apps that share files with phones often do this every few minutes. Quit them while you play, and turn AirDrop off in Control Centre.")
+					.font(.callout)
+					.foregroundStyle(.secondary)
+					.fixedSize(horizontal: false, vertical: true)
+			}
+			Button(action: dismiss) {
+				Image(systemName: "xmark")
+					.padding(6)
+					.contentShape(Rectangle())
+			}
+			.buttonStyle(.borderless)
+			.help("Dismiss")
+			.accessibilityLabel("Dismiss")
 		}
 		.padding(16)
 		.frame(maxWidth: 560)

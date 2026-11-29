@@ -198,3 +198,81 @@ final class PairingTests: XCTestCase {
 		XCTAssertLessThan(Date().timeIntervalSince(started), 10)
 	}
 }
+
+/// Spotting macOS blocking Couchwire from the local network, and the help shown for it.
+final class LocalNetworkTests: XCTestCase {
+	func testRecognisesARefusedDiscoveryAsk() {
+		XCTAssertTrue(LocalNetworkWatch.isRefusal("Discovery failed to send: No route to host"))
+		XCTAssertFalse(LocalNetworkWatch.isRefusal("Discovery failed to send: Network is down"))
+		XCTAssertFalse(LocalNetworkWatch.isRefusal("Session request connect failed: Network error"))
+	}
+
+	func testBlockedOnlyWhileRefusalsKeepComingOnANetwork() {
+		XCTAssertTrue(LocalNetworkWatch.isBlocked(secondsSinceRefusal: 0.5, onLocalNetwork: true))
+		XCTAssertFalse(LocalNetworkWatch.isBlocked(secondsSinceRefusal: 5, onLocalNetwork: true), "refusals stopped: access is back")
+		XCTAssertFalse(LocalNetworkWatch.isBlocked(secondsSinceRefusal: 0.5, onLocalNetwork: false), "no network: not the setting's fault")
+		XCTAssertFalse(LocalNetworkWatch.isBlocked(secondsSinceRefusal: .infinity, onLocalNetwork: true))
+	}
+
+	func testARefusalLineMarksIt() {
+		let before = LocalNetworkWatch.shared.secondsSinceRefusal
+		logFromCore(Int32(CW_LOG_ERROR.rawValue), "Discovery failed to send: No route to host")
+		XCTAssertLessThan(LocalNetworkWatch.shared.secondsSinceRefusal, 1)
+		XCTAssertLessThan(LocalNetworkWatch.shared.secondsSinceRefusal, before)
+	}
+
+	@MainActor func testHelpIsAddedOnce() {
+		let once = AppModel.withLocalNetworkHelp("Couldn’t connect.")
+		XCTAssertTrue(once.hasSuffix(AppModel.localNetworkHelp))
+		XCTAssertEqual(AppModel.withLocalNetworkHelp(once), once)
+	}
+}
+
+/// Blaming another app's peer-to-peer Wi-Fi (AirDrop's link) for loss, as with Bounce's search every 5 minutes.
+final class PeerWiFiTests: XCTestCase {
+	/// Half-second samples from `from` to `to` s.
+	private func feed(_ d: inout PeerWiFiDetector, from: Double, to: Double, used: (Double) -> Bool, loss: (Double) -> Bool) -> Int {
+		var linkedNow = 0
+		var t = from
+		while t < to {
+			if d.add(time: t, linkUsed: used(t), loss: loss(t)) { linkedNow += 1 }
+			t += 0.5
+		}
+		return linkedNow
+	}
+
+	/// The pattern from the 29 Nov stream: the link used at 0, 300, 600 s; loss from 1 s after each for 15 s.
+	func testBurstsThatStartWithTheLinkAreBlamed() {
+		var d = PeerWiFiDetector()
+		let starts: [Double] = [0, 300, 600]
+		let used = { (t: Double) in starts.contains { t >= $0 && t < $0 + 18 && Int(t * 2) % 6 == 0 } }
+		let loss = { (t: Double) in starts.contains { t >= $0 + 1 && t < $0 + 16 } }
+		XCTAssertEqual(feed(&d, from: 0, to: 299, used: used, loss: loss), 1)
+		XCTAssertFalse(d.suspected, "one burst could be chance")
+		XCTAssertEqual(feed(&d, from: 299, to: 900, used: used, loss: loss), 2)
+		XCTAssertTrue(d.suspected)
+		XCTAssertEqual(d.linked, 3)
+	}
+
+	func testLossWithoutTheLinkIsNotBlamed() {
+		var d = PeerWiFiDetector()
+		let loss = { (t: Double) in Int(t) % 120 < 5 }
+		XCTAssertEqual(feed(&d, from: 0, to: 600, used: { _ in false }, loss: loss), 0)
+		XCTAssertFalse(d.suspected)
+	}
+
+	func testTheLinkWithoutLossIsNotBlamed() {
+		var d = PeerWiFiDetector()
+		XCTAssertEqual(feed(&d, from: 0, to: 600, used: { Int($0) % 300 < 18 }, loss: { _ in false }), 0)
+	}
+
+	/// Loss that was already going on before the link came up isn't a new burst.
+	func testOngoingLossIsNotCountedAgain() {
+		var d = PeerWiFiDetector()
+		XCTAssertEqual(feed(&d, from: 0, to: 120, used: { t in t >= 30 && t < 48 }, loss: { _ in true }), 0)
+	}
+
+	func testReadsTheAWDLCounter() {
+		XCTAssertNotNil(AWDLCounter.sent(), "awdl0 exists on Macs with Wi-Fi")
+	}
+}

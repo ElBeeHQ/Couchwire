@@ -1,5 +1,6 @@
 import Foundation
 import os
+import QuartzCore
 
 private let coreLog = Logger(subsystem: "Couchwire", category: "Core")
 
@@ -7,7 +8,8 @@ func logFromCore(_ level: Int32, _ msg: UnsafePointer<CChar>?) {
 	guard let msg else { return }
 	let raw = String(cString: msg)
 	switch level {
-	case Int32(CW_LOG_ERROR.rawValue), Int32(CW_LOG_WARNING.rawValue): break
+	case Int32(CW_LOG_ERROR.rawValue), Int32(CW_LOG_WARNING.rawValue):
+		LocalNetworkWatch.shared.note(raw)
 	default:
 		// Info level isn't stored, so it stays as it was (readable with `log stream --level info`).
 		if !keepCoreLog { coreLog.info("\(raw, privacy: .public)"); return }
@@ -43,6 +45,39 @@ func maskAddresses(_ s: String) -> String {
 /// Replaces each of `names` (console nicknames) in `s` with "<console>".
 func maskNames(_ s: String, _ names: [String]) -> String {
 	names.filter { !$0.isEmpty }.reduce(s) { $0.replacingOccurrences(of: $1, with: "<console>") }
+}
+
+/// Spots macOS blocking Couchwire's Local Network access. Discovery asks for consoles twice a second,
+/// and while access is blocked every ask fails with "No route to host". This happens with no prompt:
+/// after a network change, or after switching to another Mac account and back.
+final class LocalNetworkWatch: @unchecked Sendable {
+	static let shared = LocalNetworkWatch()
+	/// With asks every 0.5 s, this long without a refusal means access is back.
+	static let window: Double = 3
+	private let lock = NSLock()
+	private var refusedAt: CFTimeInterval = -.infinity
+
+	/// Fed chiaki's error and warning lines.
+	func note(_ line: String) {
+		guard Self.isRefusal(line) else { return }
+		lock.lock(); refusedAt = CACurrentMediaTime(); lock.unlock()
+	}
+
+	var secondsSinceRefusal: Double {
+		lock.lock(); defer { lock.unlock() }
+		return CACurrentMediaTime() - refusedAt
+	}
+
+	/// chiaki's line when a discovery ask can't be sent.
+	static func isRefusal(_ line: String) -> Bool {
+		line.hasPrefix("Discovery failed to send") && line.hasSuffix("No route to host")
+	}
+
+	/// Blocked: the Mac is on Wi-Fi or Ethernet, yet asks on it were refused just now. (Off any
+	/// network, sends fail too, but that isn't something the setting can fix.)
+	static func isBlocked(secondsSinceRefusal: Double, onLocalNetwork: Bool) -> Bool {
+		onLocalNetwork && secondsSinceRefusal < window
+	}
 }
 
 /// On while an internet connection is being set up. A plain flag: an off-by-one log line doesn't matter.

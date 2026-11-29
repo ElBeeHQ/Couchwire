@@ -96,6 +96,10 @@ final class AppModel {
 	/// Shown to the user, and written to the Timing log so a failed connect can be looked into later.
 	var lastError: String? {
 		didSet {
+			// Most failed connects while access is blocked come down to that, so say how to fix it.
+			if let e = lastError, localNetworkBlocked, !e.hasSuffix(Self.localNetworkHelp) {
+				lastError = Self.withLocalNetworkHelp(e)
+			}
 			// The message stays readable, but console names in it are hidden (the log is kept).
 			if let lastError {
 				StreamSession.timing.notice("Error shown: \(maskNames(lastError, self.registered.map(\.nickname)), privacy: .public)")
@@ -104,6 +108,23 @@ final class AppModel {
 	}
 
 	@ObservationIgnored private var discovery: DiscoveryService?
+
+	/// macOS is blocking Couchwire from the local network (see `LocalNetworkWatch`).
+	private(set) var localNetworkBlocked = false
+	static let localNetworkHelp = "macOS is blocking Couchwire from your local network. To fix it, go to System Settings › Privacy & Security › Local Network and switch Couchwire off, then on again."
+
+	static func withLocalNetworkHelp(_ message: String) -> String {
+		message.hasSuffix(localNetworkHelp) ? message : message + "\n\n" + localNetworkHelp
+	}
+
+	private func checkLocalNetwork() {
+		let blocked = LocalNetworkWatch.isBlocked(
+			secondsSinceRefusal: LocalNetworkWatch.shared.secondsSinceRefusal,
+			onLocalNetwork: PathWatcher.shared.onLocalNetwork)
+		guard blocked != localNetworkBlocked else { return }
+		localNetworkBlocked = blocked
+		StreamSession.timing.notice("Local Network access \(blocked ? "blocked: sends to the PS5 are refused" : "back", privacy: .public)")
+	}
 
 	/// Demo mode for screenshots: made-up consoles, no network, and nothing saved. Launch with
 	/// `-CouchwireDemo YES`; your real consoles and settings are untouched.
@@ -119,6 +140,15 @@ final class AppModel {
 		_ = cw_init()
 		PathWatcher.start()
 		Task { await checkPSNSignIn(); await refreshPSNDevices() }
+		if !Self.isDemo {
+			Task { [weak self] in
+				while !Task.isCancelled {
+					try? await Task.sleep(for: .seconds(1))
+					guard let self else { return }
+					self.checkLocalNetwork()
+				}
+			}
+		}
 		if Self.isDemo {
 			registered = [
 				RegisteredConsole(hostID: "DEMO01", nickname: "Living Room PS5", lastAddress: "192.168.1.20", isPS5: true, accountID: ""),

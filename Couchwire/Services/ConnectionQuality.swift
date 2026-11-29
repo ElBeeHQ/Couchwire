@@ -186,11 +186,80 @@ final class PathWatcher: @unchecked Sendable {
 	/// Start watching early, so the first session already knows the path.
 	static func start() { _ = shared }
 
+	/// Connected through Wi-Fi or Ethernet, where a PS5 at home could be.
+	var onLocalNetwork: Bool {
+		guard let p = path, p.status == .satisfied else { return false }
+		return p.availableInterfaces.contains { $0.type == .wifi || $0.type == .wiredEthernet }
+	}
+
 	/// Whether traffic is going through a VPN: the path's main interface is a tunnel (utun,
 	/// ipsec, ppp) rather than Wi-Fi or Ethernet.
 	var usesVPN: Bool {
 		guard let p = path, let first = p.availableInterfaces.first else { return false }
 		return first.type == .other && ["utun", "ipsec", "ppp", "tun", "tap", "wg"].contains { first.name.hasPrefix($0) }
+	}
+}
+
+/// Counts packets sent on awdl0, the peer-to-peer Wi-Fi link AirDrop uses. Apps that look for nearby
+/// devices (AirDrop, or file-sharing apps through Bonjour) turn it on, and while it's on the Wi-Fi radio
+/// keeps leaving the home network's channel for others, so stream packets get lost. The count only
+/// moves while something is using it.
+struct AWDLCounter {
+	private var last: UInt32?
+
+	/// Whether packets went out on awdl0 since the last call.
+	mutating func used() -> Bool {
+		guard let now = Self.sent() else { return false }
+		defer { last = now }
+		guard let last else { return false }
+		return now != last
+	}
+
+	static func sent() -> UInt32? {
+		var list: UnsafeMutablePointer<ifaddrs>?
+		guard getifaddrs(&list) == 0, let first = list else { return nil }
+		defer { freeifaddrs(list) }
+		for ifa in sequence(first: first, next: { $0.pointee.ifa_next }) {
+			let a = ifa.pointee
+			guard String(cString: a.ifa_name) == "awdl0", a.ifa_addr?.pointee.sa_family == UInt8(AF_LINK),
+				  let data = a.ifa_data else { continue }
+			return data.assumingMemoryBound(to: if_data.self).pointee.ifi_opackets
+		}
+		return nil
+	}
+}
+
+/// Spots another app's peer-to-peer Wi-Fi (see `AWDLCounter`) causing the stream's loss: bursts of loss
+/// that start while it's in use. Bounce, for one, looks for nearby phones every 5 minutes, and each
+/// look hops channels for about 18 s.
+struct PeerWiFiDetector {
+	/// How long the radio keeps hopping after the link was last used.
+	static let activeFor: Double = 25
+	/// Loss after this long clean starts a new burst.
+	static let quietBefore: Double = 10
+	/// Bursts that must line up before it's blamed.
+	static let needed = 2
+
+	private var lastUse = -Double.infinity
+	private var useStart = -Double.infinity
+	private var countedStart = -Double.infinity
+	private var lastLoss = -Double.infinity
+	private(set) var linked = 0
+	var suspected: Bool { linked >= Self.needed }
+
+	/// Feed each half-second sample. Returns true when a burst has just been linked to the link's use.
+	mutating func add(time t: Double, linkUsed: Bool, loss: Bool) -> Bool {
+		if linkUsed {
+			if t - lastUse > Self.activeFor { useStart = t }
+			lastUse = t
+		}
+		guard loss else { return false }
+		let burstStarts = t - lastLoss > Self.quietBefore
+		lastLoss = t
+		guard burstStarts, t - lastUse <= Self.activeFor, useStart != countedStart else { return false }
+		countedStart = useStart
+		linked += 1
+		return true
 	}
 }
 
