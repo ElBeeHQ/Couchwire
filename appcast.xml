@@ -3,6 +3,31 @@
     <channel>
         <title>Couchwire</title>
         <item>
+            <title>0.2.8</title>
+            <pubDate>Sun, 29 Nov 2026 02:28:22 +0000</pubDate>
+            <link>https://github.com/ElBeeHQ/Couchwire</link>
+            <sparkle:version>0.2.8</sparkle:version>
+            <sparkle:shortVersionString>0.2.8</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[# Couchwire 0.2.8: Sharper picture on Retina screens
+
+*29 November 2026*
+
+The PS5 streams at 1080p at most, which macOS stretches to fill a Retina screen and can leave the picture looking soft. A new setting uses Apple's MetalFX to sharpen it instead.
+
+### Added
+
+- **MetalFX Upscaling.** Turn it on in Settings, or press **Control-Command-U** during a stream, and each frame is upscaled to your window's full resolution by MetalFX on your Mac's graphics chip, rather than simply stretched. Edges and text come out crisper, in HDR and SDR. It adds about 3 ms per frame, so it's off unless you turn it on, and your choice is remembered. While it's off it costs nothing, and switching it off mid-stream frees the memory it used. If your Mac's display can't show the upscaled frames, Couchwire turns it off for that stream and says why.
+- **The performance panel shows the upscaling time** when it's on, as its own part of the latency breakdown.
+
+### Fixed
+
+- **Pairing no longer quits Couchwire.** If the PS5 couldn't be reached when you clicked Pair, for example because macOS had blocked Couchwire's Local Network access, the app closed straight away. Now it stays open and says the PS5 didn't answer, with a pointer to the Local Network setting, instead of saying the code was wrong.
+]]></description>
+            <enclosure url="https://github.com/ElBeeHQ/Couchwire/releases/download/v0.2.8/Couchwire-0.2.8.dmg" length="7213152" type="application/octet-stream" sparkle:edSignature="nZaG7H4kK+p+U0XYe6jEu6Oe7leYTpHkcwut9vjOgIDBInbqzhrE8gQBlAJLZCBJbSJyz5navUxjxpSUQzbCAg=="/>
+        </item>
+        <item>
             <title>0.2.7</title>
             <pubDate>Wed, 25 Nov 2026 21:25:07 +0000</pubDate>
             <link>https://github.com/ElBeeHQ/Couchwire</link>
@@ -64,32 +89,6 @@ Game sound gets its own volume and mute, you can cancel a connect while the PS5 
 **Source:** Couchwire is free software under the GNU AGPL v3. `Couchwire-0.2.6-source.tar.gz` is the source of this release, including chiaki-ng, and `Couchwire-0.2.6-dependencies-source.tar` holds the exact sources of the libraries it's built with.
 ]]></description>
             <enclosure url="https://github.com/ElBeeHQ/Couchwire/releases/download/v0.2.6/Couchwire-0.2.6.dmg" length="7180737" type="application/octet-stream" sparkle:edSignature="n2N/iGOTnLe/NWgpbqziDtCbckRetqPHZkxvFVC+VaDPJfGg9YVy096/wZO1dapswwGX2VWQJuWvBzjRb6ghCg=="/>
-        </item>
-        <item>
-            <title>0.2.5</title>
-            <pubDate>Tue, 24 Nov 2026 17:08:18 +0000</pubDate>
-            <link>https://github.com/ElBeeHQ/Couchwire</link>
-            <sparkle:version>0.2.5</sparkle:version>
-            <sparkle:shortVersionString>0.2.5</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="markdown"><![CDATA[# Couchwire 0.2.5: A sharper picture after Wi-Fi hiccups
-
-*24 November 2026*
-
-At home, a short Wi-Fi stall no longer leaves the picture soft for the rest of the session, and if the picture does go soft after a longer bad patch, Couchwire offers to sharpen it again.
-
-### Added
-
-- **A sharp picture through short Wi-Fi stalls.** When it hears about lost video, your PS5 lowers the picture quality hard and then takes up to half an hour to raise it again. A few seconds of trouble, such as macOS scanning for Wi-Fi networks when you open the Wi-Fi menu, could leave the picture soft for a long time. At home, Couchwire now keeps short stalls to itself. If the trouble lasts, it tells the PS5 as before, so the PS5 can still ease off when the network is really busy.
-- **Sharpen.** If the picture is still soft after the connection has recovered, a banner offers to restart the stream. A fresh stream starts at full quality, and the restart takes a few seconds. At home only.
-- **An AirDrop tip.** On Wi-Fi, when AirDrop is on, the struggling banner says that turning AirDrop off in Control Centre can help. AirDrop makes the Mac's Wi-Fi leave your network for moments at a time.
-
-**Update:** Couchwire 0.1.0 and later offer this update by themselves; or choose **Couchwire › Check for Updates…**. New here? Download `Couchwire-0.2.5.dmg`, open it, and drag Couchwire onto Applications. Needs macOS 14 or later on Apple silicon. The app is not notarised, so the first time macOS may say it cannot verify it: open System Settings > Privacy & Security, scroll to the message about Couchwire and click **Open Anyway**.
-
-**Source:** Couchwire is free software under the GNU AGPL v3. `Couchwire-0.2.5-source.tar.gz` is the source of this release, including chiaki-ng, and `Couchwire-0.2.5-dependencies-source.tar` holds the exact sources of the libraries it's built with.
-]]></description>
-            <enclosure url="https://github.com/ElBeeHQ/Couchwire/releases/download/v0.2.5/Couchwire-0.2.5.dmg" length="7158395" type="application/octet-stream" sparkle:edSignature="skEuoBfzL6HXU4KhK93B2lVeIyPu/WverEfOYIzPFwJhTTyuZr+t8SbleMn0wMti75+k7SK/XANe01MjGsZZDw=="/>
         </item>
     </channel>
 </rss>
