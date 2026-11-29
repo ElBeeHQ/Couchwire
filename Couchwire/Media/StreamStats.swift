@@ -28,8 +28,11 @@ final class StreamStats: @unchecked Sendable {
 		var lateFrameRatio: Double = 0
 		/// How long smoothing held frames back, on average.
 		var smoothingMs: Double = 0
-		/// MetalFX upscaling time per frame, on average (0 when off).
+		/// Delay MetalFX upscaling adds per frame, on average: only the part past when the frame was due
+		/// anyway, so it never overlaps smoothing's hold (0 when off).
 		var upscaleMs: Double = 0
+		/// Whether frames were being upscaled at all.
+		var upscaling = false
 		/// Audio held in reserve against uneven arrival, and the gaps heard when it ran dry.
 		var audioBufferMs: Double = 0
 		var audioGaps = 0
@@ -134,7 +137,7 @@ final class StreamStats: @unchecked Sendable {
 		}
 	}
 
-	/// MetalFX took this long to upscale a frame.
+	/// MetalFX upscaling made a frame this much later than it was due.
 	func frameUpscaled(ms: Double) {
 		locked {
 			window.upscaleSum += ms
@@ -267,6 +270,7 @@ final class StreamStats: @unchecked Sendable {
 			}
 			s.smoothingMs = w.leadCount > 0 ? w.leadSum / Double(w.leadCount) : 0
 			s.upscaleMs = w.upscaleCount > 0 ? w.upscaleSum / Double(w.upscaleCount) : 0
+			s.upscaling = w.upscaleCount > 0
 			s.refreshHz = vsyncDuration > 0 ? 1 / vsyncDuration : 0
 			s.framesLost = framesLostTotal
 			s.decodeErrors = decodeErrorsTotal

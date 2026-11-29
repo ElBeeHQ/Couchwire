@@ -90,12 +90,13 @@ final class DiscoveryService: @unchecked Sendable {
 // MARK: - Registration
 
 enum RegistrationError: LocalizedError {
-	case invalidAccountID, invalidPIN, failedToStart, rejected
+	case invalidAccountID, invalidPIN, failedToStart, unreachable, rejected
 	var errorDescription: String? {
 		switch self {
 		case .invalidAccountID: "That Account ID doesn’t look right. It’s 12 characters ending in “=”. Signing in fills it in for you."
 		case .invalidPIN: "Enter the 8-digit code shown on your PS5."
 		case .failedToStart: "Couldn’t reach the PS5. Check it’s switched on and on the same network as your Mac."
+		case .unreachable: "The PS5 didn’t answer. Check it’s switched on and on the same network as your Mac, and that Couchwire is allowed in System Settings › Privacy & Security › Local Network."
 		case .rejected: "The PS5 didn’t accept the code. Check you typed the code shown on the TV, or choose Link Device again for a new one. If it still fails, make sure you signed in with the PSN account you use on this PS5."
 		}
 	}
@@ -160,7 +161,6 @@ final class RegistrationService: @unchecked Sendable {
 	}
 
 	private func finish(_ r: CWRegistResult) {
-		var r = r
 		let cont = continuation
 		continuation = nil
 		// Free off the callback thread (free joins it).
@@ -171,14 +171,17 @@ final class RegistrationService: @unchecked Sendable {
 		lock.unlock()
 		if let h { DispatchQueue.global().async { cw_regist_free(h) } }
 
-		guard r.success else {
-			cont?.resume(throwing: RegistrationError.rejected)
-			return
-		}
+		cont?.resume(with: Self.outcome(r))
+	}
+
+	/// What chiaki's answer means: the console's keys, or why pairing failed.
+	static func outcome(_ r: CWRegistResult) -> Result<RegistrationResult, RegistrationError> {
+		var r = r
+		guard r.success else { return .failure(r.reached ? .rejected : .unreachable) }
 		let registKey = withUnsafeBytes(of: &r.regist_key) { Data($0) }
 		let rpKey = withUnsafeBytes(of: &r.rp_key) { Data($0) }
 		let mac = withUnsafeBytes(of: &r.server_mac) { Data($0) }
-		cont?.resume(returning: RegistrationResult(
+		return .success(RegistrationResult(
 			nickname: cString(&r.server_nickname),
 			hostID: mac.hexString,
 			isPS5: r.is_ps5,

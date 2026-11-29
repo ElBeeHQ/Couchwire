@@ -38,9 +38,9 @@ struct StatsOverlay: View {
 				item("Frame rate", String(format: "%.0f fps", stats.fps),
 					 "Frames arriving each second. It should hold steady at the stream’s 30 or 60 fps.",
 					 warn: stats.fps > 1 && (stats.fps < 28 || (stats.fps > 32 && stats.fps < 57)))
-				if stats.upscaleMs > 0 {
+				if stats.upscaling {
 					item("Upscaling", ms(stats.upscaleMs),
-						 "MetalFX rebuilding each frame at your window’s full resolution.", warn: stats.upscaleMs > 4)
+						 "Delay MetalFX adds rebuilding each frame at your window’s full resolution.", warn: stats.upscaleMs > 4)
 				}
 				if stats.smoothingMs > 0.5 {
 					item("Smoothing", ms(stats.smoothingMs),

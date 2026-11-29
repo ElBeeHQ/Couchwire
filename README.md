@@ -33,7 +33,8 @@ DualSense support, HDR and low latency.
 
 ## Why Couchwire
 
-- **Up to 1080p at 60 fps,** in H.264, HEVC or HEVC with HDR on an HDR display, with the bitrate you choose.
+- **Up to 1080p at 60 fps,** in H.264, HEVC or HEVC with HDR on an HDR display, with the bitrate you choose,
+  and optional MetalFX upscaling for a sharper picture on Retina screens.
 - **Play away from home** over the internet, through your PlayStation Network account. No port forwarding needed.
 - **Adjusts to your connection.** Each stream starts at the quality your connection can handle and learns from every
   session, while smoothing evens out frames and sound that arrive unevenly.
@@ -83,6 +84,7 @@ Away from home, Couchwire then connects straight to that address instead of thro
 - Connect both the Mac and the PS5 with Ethernet if you can. Wi-Fi adds jitter and lost frames.
 - Play in full screen (⌃⌘F) so macOS Game Mode turns on, which also doubles Bluetooth controller polling.
 - Connect the DualSense to the Mac with a USB-C cable for its full haptics, or over Bluetooth with Game Mode on.
+- MetalFX upscaling adds about 3 ms per frame. Leave it off (⌃⌘U) if you want every millisecond back.
 
 ## Source code
 

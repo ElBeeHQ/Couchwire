@@ -18,6 +18,11 @@ struct SettingsView: View {
 		case .steadiest:
 			parts.append("Steadiest smoothing also covers the rare long gaps of mobile networks, for the smoothest picture but more delay.")
 		}
+		if let reason = model.upscaleUnavailable {
+			parts.append("MetalFX Upscaling is off for this stream: \(reason).")
+		} else if model.upscale {
+			parts.append("MetalFX Upscaling rebuilds each frame at your window's full resolution for a sharper picture on Retina screens. It adds about 3 ms per frame.")
+		}
 		return parts.joined(separator: " ")
 	}
 
@@ -48,7 +53,8 @@ struct SettingsView: View {
 				Picker("Smoothing", selection: $model.smoothing) {
 					ForEach(SmoothingMode.allCases) { Text($0.name).tag($0) }
 				}
-				Toggle("Sharpen with MetalFX upscaling", isOn: $model.upscale)
+				Toggle("MetalFX Upscaling", isOn: $model.upscaleShown)
+					.disabled(model.upscaleUnavailable != nil)
 			} footer: {
 				Text(videoFooter)
 					.font(.caption)

@@ -134,3 +134,67 @@ final class LogMaskingTests: XCTestCase {
 		}
 	}
 }
+
+/// Pairing: how chiaki's answer is read, and that a failure is reported rather than quitting the app.
+final class PairingTests: XCTestCase {
+	private func result(success: Bool, reached: Bool) -> CWRegistResult {
+		var r = CWRegistResult()
+		r.success = success
+		r.reached = reached
+		r.is_ps5 = true
+		withUnsafeMutableBytes(of: &r.server_nickname) { raw in
+			for (i, b) in "Living Room".utf8.enumerated() { raw[i] = b }
+		}
+		withUnsafeMutableBytes(of: &r.regist_key) { raw in for i in 0..<16 { raw[i] = UInt8(0x30 + i % 10) } }
+		withUnsafeMutableBytes(of: &r.rp_key) { raw in for i in 0..<16 { raw[i] = UInt8(i) } }
+		withUnsafeMutableBytes(of: &r.server_mac) { raw in for i in 0..<6 { raw[i] = UInt8(0xA0 + i) } }
+		return r
+	}
+
+	func testSuccessGivesTheConsoleAndItsKeys() throws {
+		let paired = try RegistrationService.outcome(result(success: true, reached: true)).get()
+		XCTAssertEqual(paired.nickname, "Living Room")
+		XCTAssertEqual(paired.hostID, "A0A1A2A3A4A5")
+		XCTAssertTrue(paired.isPS5)
+		XCTAssertEqual(paired.keys.registKey, Data("0123456789012345".utf8))
+		XCTAssertEqual(paired.keys.rpKey, Data(0..<16))
+	}
+
+	func testAConsoleThatAnsweredAndSaidNoIsAWrongCode() {
+		XCTAssertThrowsError(try RegistrationService.outcome(result(success: false, reached: true)).get()) {
+			XCTAssertEqual($0 as? RegistrationError, .rejected)
+		}
+	}
+
+	func testAConsoleThatNeverAnsweredIsUnreachable() {
+		XCTAssertThrowsError(try RegistrationService.outcome(result(success: false, reached: false)).get()) {
+			XCTAssertEqual($0 as? RegistrationError, .unreachable)
+		}
+	}
+
+	/// The crash: macOS raised SIGPIPE on a send the system had cut off, which quit Couchwire.
+	/// A write to a closed socket must come back as EPIPE instead.
+	func testBrokenPipeIsAnErrorNotAQuit() {
+		var fds: [Int32] = [0, 0]
+		XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
+		close(fds[1])
+		defer { close(fds[0]) }
+		let sent = write(fds[0], "x", 1)
+		XCTAssertEqual(sent, -1)
+		XCTAssertEqual(errno, EPIPE)
+	}
+
+	/// Pairing with nothing at the address fails with "didn't answer", and the app is still running.
+	func testPairingWithNoConsoleFailsCleanly() async {
+		_ = cw_init()
+		let account = Data(repeating: 7, count: 8).base64EncodedString()
+		let started = Date()
+		do {
+			_ = try await RegistrationService().register(address: "127.0.0.1", accountID: account, pin: "12345678", ps5: true)
+			XCTFail("nothing should answer on this Mac")
+		} catch {
+			XCTAssertEqual(error as? RegistrationError, .unreachable)
+		}
+		XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+	}
+}

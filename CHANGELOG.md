@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.2.8: Sharper picture on Retina screens
+
+*Not released yet*
+
+The PS5 streams at 1080p at most, which macOS stretches to fill a Retina screen and can leave the picture looking soft. A new setting uses Apple's MetalFX to sharpen it instead.
+
+### Added
+
+- **MetalFX Upscaling.** Turn it on in Settings, or press **Control-Command-U** during a stream, and each frame is upscaled to your window's full resolution by MetalFX on your Mac's graphics chip, rather than simply stretched. Edges and text come out crisper, in HDR and SDR. It adds about 3 ms per frame, so it's off unless you turn it on, and your choice is remembered. While it's off it costs nothing, and switching it off mid-stream frees the memory it used. If your Mac's display can't show the upscaled frames, Couchwire turns it off for that stream and says why.
+- **The performance panel shows the upscaling time** when it's on, as its own part of the latency breakdown.
+
+### Fixed
+
+- **Pairing no longer quits Couchwire.** If the PS5 couldn't be reached when you clicked Pair, for example because macOS had blocked Couchwire's Local Network access, the app closed straight away. Now it stays open and says the PS5 didn't answer, with a pointer to the Local Network setting, instead of saying the code was wrong.
+
 ## v0.2.7: Cleaner cancels over the internet
 
 *25 November 2026*

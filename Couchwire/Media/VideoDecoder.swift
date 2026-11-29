@@ -34,6 +34,26 @@ final class VideoDecoder: @unchecked Sendable {
 	private let pacer: FramePacer?
 	/// MetalFX upscaling to the window's pixel size, when switched on.
 	private let upscaler: Upscaler?
+	/// Frames reach the display layer from two threads (VideoToolbox's for plain frames, Metal's for
+	/// upscaled ones), so they're numbered as they decode and handed over under one lock, in order: a
+	/// frame that arrives after a newer one has gone out is dropped rather than shown late.
+	private struct Presentation {
+		var decoded: UInt64 = 0
+		var shown: UInt64 = 0
+		var lastPTS = CMTime.negativeInfinity
+		/// Whether the last frame handed to the display layer was an upscaled one.
+		var lastScaled = false
+		var dropped = 0
+	}
+	private let presentationLock = NSLock()
+	private var presentationState = Presentation()
+	private func withPresentation<R>(_ body: (inout Presentation) -> R) -> R {
+		presentationLock.lock()
+		defer { presentationLock.unlock() }
+		return body(&presentationState)
+	}
+	/// Frames dropped because a newer one had already gone out, for tests.
+	var droppedOutOfOrder: Int { withPresentation { $0.dropped } }
 
 	init(codec: Codec, hdr: Bool = false, renderer: AVSampleBufferVideoRenderer, stats: StreamStats, pacer: FramePacer? = nil,
 		 upscaler: Upscaler? = nil) {
@@ -54,10 +74,18 @@ final class VideoDecoder: @unchecked Sendable {
 	/// Called on libchiaki's receive thread. Returns false to signal a corrupt frame.
 	func decode(_ data: UnsafeBufferPointer<UInt8>) -> Bool {
 		if renderer.status == .failed {
-			// An upscaled frame the layer can't show would fail every time: go back to plain frames.
-			if upscaler?.enabled == true { upscaler?.displayRefused() }
+			// An upscaled frame the layer can't show would fail every time: go back to plain frames. Only
+			// blamed on upscaling when it was an upscaled frame that went in last.
 			log.error("Renderer failed: \(String(describing: self.renderer.error)); flushing")
-			renderer.flush()
+			// Under the same lock as enqueueing, so no frame slips in between.
+			let scaled = withPresentation { p in
+				renderer.flush()
+				// Anything decoded before the flush and still on its way is stale now.
+				p.shown = p.decoded
+				p.lastPTS = .negativeInfinity
+				return p.lastScaled
+			}
+			if scaled { upscaler?.displayRefused() }
 			return recover()
 		}
 
@@ -144,31 +172,55 @@ final class VideoDecoder: @unchecked Sendable {
 			stats.frameScheduled(leadMs: (at - decodedAt) * 1000)
 			showAt = CMTime(seconds: at, preferredTimescale: 1_000_000_000)
 		}
-		let started = CACurrentMediaTime()
-		let upscaling = upscaler?.upscale(imageBuffer) { [weak self] scaled, readyAt in
+		let number = withPresentation { p in
+			p.decoded += 1
+			return p.decoded
+		}
+		// Off means off: no closure, no GPU work, just the one check.
+		if let upscaler, upscaler.enabled, upscaler.upscale(imageBuffer, done: { [weak self] scaled, readyAt in
 			guard let self else { return }
-			self.stats.frameUpscaled(ms: (readyAt - started) * 1000)
-			// Not before the GPU has finished with it.
+			// The GPU failed on it: show the frame as decoded rather than nothing.
+			guard let scaled else {
+				self.present(number, imageBuffer, at: max(at, readyAt), pts: showAt, scaled: false)
+				return
+			}
+			// Not before the GPU has finished with it. Only the wait past when it was due counts as
+			// added delay; smoothing's own hold already covers the rest.
 			let shownAt = max(at, readyAt)
-			self.present(scaled, at: shownAt, pts: self.pacer != nil ? CMTime(seconds: shownAt, preferredTimescale: 1_000_000_000) : pts)
-		} ?? false
-		if !upscaling { present(imageBuffer, at: at, pts: showAt) }
+			self.stats.frameUpscaled(ms: (shownAt - at) * 1000)
+			self.present(number, scaled, at: shownAt, pts: self.pacer != nil ? CMTime(seconds: shownAt, preferredTimescale: 1_000_000_000) : pts, scaled: true)
+		}) {
+			return
+		}
+		present(number, imageBuffer, at: at, pts: showAt, scaled: false)
 	}
 
-	/// Hands a frame to the display layer, due at host time `at` (`pts` on the layer's clock).
-	private func present(_ imageBuffer: CVImageBuffer, at: CFTimeInterval, pts: CMTime) {
+	/// (Internal for tests.) Hands frame `number` to the display layer, due at host time `at` (`pts` on the layer's clock),
+	/// unless a newer frame has already gone out.
+	func present(_ number: UInt64, _ imageBuffer: CVImageBuffer, at: CFTimeInterval, pts: CMTime, scaled: Bool) {
 		var format: CMVideoFormatDescription?
 		guard CMVideoFormatDescriptionCreateForImageBuffer(
 			allocator: kCFAllocatorDefault, imageBuffer: imageBuffer, formatDescriptionOut: &format) == noErr,
 			let format else { return }
-		stats.frameShown(at: at)
-		var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: pts, decodeTimeStamp: .invalid)
-		var sample: CMSampleBuffer?
-		guard CMSampleBufferCreateReadyWithImageBuffer(
-			allocator: kCFAllocatorDefault, imageBuffer: imageBuffer, formatDescription: format,
-			sampleTiming: &timing, sampleBufferOut: &sample) == noErr, let sample else { return }
-		if pacer == nil { Self.markDisplayImmediately(sample) }
-		renderer.enqueue(sample)
+		withPresentation { p in
+			guard number > p.shown else {
+				p.dropped += 1
+				return
+			}
+			p.shown = number
+			// The layer's clock only goes forwards.
+			let pts = pacer != nil && CMTimeCompare(pts, p.lastPTS) < 0 ? p.lastPTS : pts
+			var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: pts, decodeTimeStamp: .invalid)
+			var sample: CMSampleBuffer?
+			guard CMSampleBufferCreateReadyWithImageBuffer(
+				allocator: kCFAllocatorDefault, imageBuffer: imageBuffer, formatDescription: format,
+				sampleTiming: &timing, sampleBufferOut: &sample) == noErr, let sample else { return }
+			p.lastPTS = pts
+			p.lastScaled = scaled
+			stats.frameShown(at: at)
+			if pacer == nil { Self.markDisplayImmediately(sample) }
+			renderer.enqueue(sample)
+		}
 	}
 
 	// MARK: - Private

@@ -12,6 +12,7 @@
 #include <arpa/inet.h>
 #include <time.h>
 #include <pthread.h>
+#include <signal.h>
 #include <unistd.h>
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -22,6 +23,14 @@
 #include <string.h>
 
 #define CW_LOG_MASK (CHIAKI_LOG_INFO | CHIAKI_LOG_WARNING | CHIAKI_LOG_ERROR)
+
+/// A write to a dead socket must fail with EPIPE, not kill the app. macOS raises SIGPIPE even for a
+/// UDP send when the system has cut the socket off (for example Local Network access is blocked),
+/// and pairing then quit Couchwire without a crash report. Runs when the app (or its test host) loads.
+__attribute__((constructor)) static void ignore_broken_pipes(void)
+{
+	signal(SIGPIPE, SIG_IGN);
+}
 
 static void copy_str(char *dst, size_t dst_size, const char *src)
 {
@@ -207,13 +216,25 @@ struct CWRegist {
 	void *user;
 	char *host;
 	bool started;
+	/// The console answered the search, so a failure after that is the console saying no.
+	atomic_bool reached;
 };
+
+static void regist_log_forward(ChiakiLogLevel level, const char *msg, void *user)
+{
+	CWRegist *r = user;
+	// chiaki only says so in its log: "Regist received search response from …".
+	if(msg && strncmp(msg, "Regist received search response", 31) == 0)
+		atomic_store(&r->reached, true);
+	log_forward(level, msg, &r->log_fwd);
+}
 
 static void regist_cb(ChiakiRegistEvent *event, void *user)
 {
 	CWRegist *r = user;
 	CWRegistResult res = {0};
 	res.success = event->type == CHIAKI_REGIST_EVENT_TYPE_FINISHED_SUCCESS && event->registered_host;
+	res.reached = res.success || atomic_load(&r->reached);
 	if(res.success)
 	{
 		ChiakiRegisteredHost *h = event->registered_host;
@@ -239,7 +260,7 @@ CWRegist *cw_regist_start(const char *host, const uint8_t account_id[8], uint32_
 	r->host = strdup(host);
 	r->log_fwd.cb = log_cb;
 	r->log_fwd.user = user;
-	chiaki_log_init(&r->log, CW_LOG_MASK, log_forward, &r->log_fwd);
+	chiaki_log_init(&r->log, CW_LOG_MASK, regist_log_forward, r);
 
 	ChiakiRegistInfo info = {0};
 	info.target = ps5 ? CHIAKI_TARGET_PS5_1 : CHIAKI_TARGET_PS4_10;

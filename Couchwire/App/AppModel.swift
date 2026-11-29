@@ -54,6 +54,14 @@ final class AppModel {
 			session?.upscale = upscale
 		}
 	}
+	/// Why upscaling can't run in the current stream, if it can't (for example the display refused
+	/// upscaled frames). The setting then shows as off and can't be changed until the next stream.
+	var upscaleUnavailable: String? { session?.upscaleUnavailable }
+	/// What the MetalFX setting shows: off while it can't run, whatever was chosen.
+	var upscaleShown: Bool {
+		get { upscale && upscaleUnavailable == nil }
+		set { upscale = newValue }
+	}
 	/// Whether a PSN sign-in is stored for internet play.
 	private(set) var psnSignedIn = false
 	private(set) var session: StreamSession?

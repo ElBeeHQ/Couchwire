@@ -59,12 +59,14 @@ final class StreamSession {
 		didSet { pacer?.mode = smoothing.resolved(for: link) }
 	}
 	@ObservationIgnored private let pacer: FramePacer?
-	/// MetalFX upscaling of each frame to the window's pixel size. Nil if this Mac can't.
-	@ObservationIgnored let upscaler: Upscaler?
+	/// MetalFX upscaling of each frame to the window's pixel size. Costs nothing until it's switched on.
+	@ObservationIgnored let upscaler: Upscaler
+	/// Why MetalFX upscaling can't run in this session (shown by the setting), or nil.
+	private(set) var upscaleUnavailable: String?
 	/// Whether frames are upscaled with MetalFX. Changing it applies straight away.
 	var upscale: Bool {
 		didSet {
-			upscaler?.enabled = upscale
+			upscaler.enabled = upscale
 			Self.timing.notice("MetalFX upscaling \(self.upscale ? "on" : "off", privacy: .public) after \(self.elapsed, privacy: .public) s")
 		}
 	}
@@ -153,7 +155,7 @@ final class StreamSession {
 		self.smoothing = smoothing
 		self.upscale = upscale
 		let upscaler = Upscaler(hdr: settings.codec == .hevcHDR)
-		upscaler?.enabled = upscale
+		upscaler.enabled = upscale
 		self.upscaler = upscaler
 		// Frames carry host-clock times to show at, so the layer's clock must be the host clock. Always
 		// set up, so smoothing can be switched on and off mid-stream.
@@ -181,6 +183,9 @@ final class StreamSession {
 								  pacer: pacer, upscaler: upscaler),
 			stats: collector)
 		media.owner = self
+		upscaler.onUnavailable = { [weak self] reason in
+			Task { @MainActor in self?.upscaleUnavailable = reason }
+		}
 		media.audio.minimumLatency = home ? 0.02 : 0.06
 		media.audio.maximumLatency = link == .internetMobile ? 0.25 : 0.15
 		media.audio.fastRecovery = home
@@ -612,7 +617,16 @@ final class StreamSession {
 		let smoothingNote = pacer.map { $0.mode == .automatic ? ($0.steppedUp ? "automatic, steadiest" : "automatic, balanced") : $0.mode.rawValue } ?? "none"
 		let shieldNote = shieldOn ? String(format: ", shield %@ (%u hidden, PS5 target %.1f Mbps)",
 			lastNet.shield_passing ? "passing" : "hiding", lastNet.shield_hidden, Double(lastNet.console_target_bitrate) / 1_000_000) : ""
-		let upscaleNote = upscaler == nil ? "unavailable" : !(upscaler?.enabled ?? false) ? "off" : upscaler?.output.isEmpty == false ? "MetalFX to \(upscaler!.output)\(upscaler!.direct ? "" : " with a copy") (GPU \(String(format: "%.1f", upscaler!.gpuMs)) ms)" : "on, window not bigger"
+		let upscaleNote: String
+		if let reason = upscaler.unavailable {
+			upscaleNote = "unavailable (\(reason))"
+		} else if !upscaler.enabled {
+			upscaleNote = "off"
+		} else if upscaler.output.isEmpty {
+			upscaleNote = upscaler.preparing ? "on, getting ready" : "on, window not bigger"
+		} else {
+			upscaleNote = "MetalFX to \(upscaler.output)\(upscaler.direct ? "" : " with a copy") (GPU \(String(format: "%.1f", upscaler.gpuMs)) ms)"
+		}
 		Self.timing.notice("Stats \(line, privacy: .public), smoothing \(smoothingNote, privacy: .public), upscale \(upscaleNote, privacy: .public)\(shieldNote, privacy: .public)")
 	}
 

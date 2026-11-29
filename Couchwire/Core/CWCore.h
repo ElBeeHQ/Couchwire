@@ -66,6 +66,9 @@ int cw_wakeup(const char *host, const char regist_key[16], bool ps5, CWLogCallba
 
 typedef struct {
 	bool success;
+	/// The console answered. False when it never replied: switched off, wrong address, or the Mac
+	/// can't reach the local network.
+	bool reached;
 	bool is_ps5;
 	int target;
 	char server_nickname[32];

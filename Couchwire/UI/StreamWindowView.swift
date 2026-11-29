@@ -412,7 +412,7 @@ private struct PINPrompt: View {
 struct VideoLayerView: NSViewRepresentable {
 	let layer: AVSampleBufferDisplayLayer
 	let stats: StreamStats
-	let upscaler: Upscaler?
+	let upscaler: Upscaler
 
 	func makeNSView(context: Context) -> NSView {
 		let view = LayerHostView()
