@@ -2,7 +2,7 @@
 
 ## v0.2.8: Sharper picture on Retina screens
 
-*Not released yet*
+*29 November 2026*
 
 The PS5 streams at 1080p at most, which macOS stretches to fill a Retina screen and can leave the picture looking soft. A new setting uses Apple's MetalFX to sharpen it instead.
 
