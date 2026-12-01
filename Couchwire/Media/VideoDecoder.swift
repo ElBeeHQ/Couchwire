@@ -46,6 +46,10 @@ final class VideoDecoder: @unchecked Sendable {
 		var lastPTS = CMTime.negativeInfinity
 		/// Whether the last frame handed to the display layer was an upscaled one.
 		var lastScaled = false
+		/// The format description of the last plain and the last upscaled frame, reused while frames
+		/// keep matching it rather than made for every frame.
+		var plainFormat: CMVideoFormatDescription?
+		var scaledFormat: CMVideoFormatDescription?
 		var dropped = 0
 	}
 	private let presentationLock = NSLock()
@@ -208,14 +212,22 @@ final class VideoDecoder: @unchecked Sendable {
 	/// (Internal for tests.) Hands frame `number` to the display layer, due at host time `at` (`pts` on the layer's clock),
 	/// unless a newer frame has already gone out.
 	func present(_ number: UInt64, _ imageBuffer: CVImageBuffer, at: CFTimeInterval, pts: CMTime, scaled: Bool) {
-		var format: CMVideoFormatDescription?
-		guard CMVideoFormatDescriptionCreateForImageBuffer(
-			allocator: kCFAllocatorDefault, imageBuffer: imageBuffer, formatDescriptionOut: &format) == noErr,
-			let format else { return }
 		withPresentation { p in
 			guard number > p.shown else {
 				p.dropped += 1
 				return
+			}
+			let cached = scaled ? p.scaledFormat : p.plainFormat
+			let format: CMVideoFormatDescription
+			if let cached, CMVideoFormatDescriptionMatchesImageBuffer(cached, imageBuffer: imageBuffer) {
+				format = cached
+			} else {
+				var made: CMVideoFormatDescription?
+				guard CMVideoFormatDescriptionCreateForImageBuffer(
+					allocator: kCFAllocatorDefault, imageBuffer: imageBuffer, formatDescriptionOut: &made) == noErr,
+					let made else { return }
+				format = made
+				if scaled { p.scaledFormat = made } else { p.plainFormat = made }
 			}
 			p.shown = number
 			// The layer's clock only goes forwards.
