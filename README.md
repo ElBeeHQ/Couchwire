@@ -39,7 +39,9 @@ DualSense support, HDR and low latency.
 - **Adjusts to your connection.** Each stream starts at the quality your connection can handle and learns from every
   session, while smoothing evens out frames and sound that arrive unevenly.
 - **The DualSense, in full:** rumble, adaptive triggers, haptics over USB, the light bar, the PS button and the mute
-  button. DualShock 4, Xbox and other controllers and the keyboard work too.
+  button. DualShock 4, Xbox and other controllers work too.
+- **Keyboard and mouse.** Move with WASD and look around with the mouse, with clicks for L2 and R2. Click the stream
+  to use the mouse, and press Esc to get the pointer back. Sensitivity and the full key list are in Settings › Controls.
 - **Voice chat** through your Mac's microphone, switched on and off with the DualSense's mute button.
 - **Wakes your PS5** from rest mode when you press Play, and puts it back to rest when you're done. Start from the
   menu bar without opening a window.
@@ -102,7 +104,7 @@ submodule under `Vendor/chiaki-ng`. The few fixes Couchwire carries on top of it
 | Video   | Annex-B → `CMSampleBuffer` → `AVSampleBufferDisplayLayer` (VideoToolbox hardware decode), adaptive frame pacing only when arrival is uneven, 10-bit for HDR |
 | Audio   | Opus (libchiaki) → adaptive 20–150 ms jitter buffer → `AVAudioEngine` source node; microphone on its own voice-processing engine |
 | Network | Local discovery and wake; internet play through libchiaki's PSN hole punching with UPnP; automatic quality per connection type |
-| Input   | GameController framework plus raw DualSense HID for the PS and mute buttons, haptics, triggers and lights; any MFi or Xbox pad; keyboard |
+| Input   | GameController framework plus raw DualSense HID for the PS and mute buttons, haptics, triggers and lights; any MFi or Xbox pad; keyboard and mouse look |
 | System  | Game Mode opt-in, latency-critical activity (no App Nap), pairing keys in the login Keychain, Sparkle updates |
 
 ### Building

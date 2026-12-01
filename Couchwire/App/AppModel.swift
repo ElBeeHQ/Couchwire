@@ -46,6 +46,20 @@ final class AppModel {
 		// Earlier builds had an on/off switch.
 		return UserDefaults.standard.object(forKey: "smoothing") as? Bool == false ? .off : .automatic
 	}
+	/// Play with the keyboard and mouse as well as a controller. On by default.
+	var keyboardMouse: Bool = KeyboardMouseSettings.enabled {
+		didSet {
+			if !Self.isDemo { UserDefaults.standard.set(keyboardMouse, forKey: KeyboardMouseSettings.enabledKey) }
+			if !keyboardMouse { session?.keyboardMouse?.releaseAll() }
+		}
+	}
+	/// How far a mouse movement turns the camera: 0.25 to 4, 1 by default.
+	var mouseSensitivity: Double = KeyboardMouseSettings.sensitivity {
+		didSet { if !Self.isDemo { UserDefaults.standard.set(mouseSensitivity, forKey: KeyboardMouseSettings.sensitivityKey) } }
+	}
+	var invertMouseY: Bool = KeyboardMouseSettings.invertY {
+		didSet { if !Self.isDemo { UserDefaults.standard.set(invertMouseY, forKey: KeyboardMouseSettings.invertKey) } }
+	}
 	/// Upscale each frame to the window's real pixel size with MetalFX, for a sharper picture.
 	var upscale: Bool = UserDefaults.standard.bool(forKey: "metalFXUpscale") {
 		didSet {

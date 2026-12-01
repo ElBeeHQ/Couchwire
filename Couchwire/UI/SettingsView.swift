@@ -30,6 +30,8 @@ struct SettingsView: View {
 		TabView {
 			videoTab
 				.tabItem { Label("Video", systemImage: "play.rectangle") }
+			controlsTab
+				.tabItem { Label("Controls", systemImage: "keyboard") }
 			accountTab
 				.tabItem { Label("Account", systemImage: "person.crop.circle") }
 			Form { UpdateSettingsSection() }
@@ -43,6 +45,63 @@ struct SettingsView: View {
 		}
 		.task { await model.checkPSNSignIn() }
 	}
+
+	private var controlsTab: some View {
+		@Bindable var model = model
+		return Form {
+			Section {
+				Toggle("Play with keyboard and mouse", isOn: $model.keyboardMouse)
+				if model.keyboardMouse {
+					LabeledContent("Mouse sensitivity") {
+						Slider(value: Binding(get: { log2(model.mouseSensitivity) },
+											  set: { model.mouseSensitivity = pow(2, $0) }),
+							   in: -2...2) {
+							EmptyView()
+						} minimumValueLabel: {
+							Text("Low").font(.caption)
+						} maximumValueLabel: {
+							Text("High").font(.caption)
+						}
+					}
+					Toggle("Invert mouse up and down", isOn: $model.invertMouseY)
+				}
+			} footer: {
+				Text(model.keyboardMouse
+					 ? "Click the stream to use the mouse to look around, and press Esc to get the pointer back. Esc also goes back in menus, so leave full screen with Control-Command-F. A controller still works alongside."
+					 : "Only a controller works while streaming.")
+					.font(.caption)
+					.foregroundStyle(.secondary)
+					.fixedSize(horizontal: false, vertical: true)
+			}
+			if model.keyboardMouse {
+				Section("Keys") {
+					ForEach(Self.keyGuide, id: \.0) { control, keys in
+						LabeledContent(control) { Text(keys).foregroundStyle(.secondary) }
+					}
+				}
+			}
+		}
+		.formStyle(.grouped)
+	}
+
+	static let keyGuide: [(String, String)] = [
+		("Move (left stick)", "W A S D"),
+		("Look (right stick)", "Mouse, or I J K L"),
+		("D-pad", "Arrow keys"),
+		("Cross", "Space or Return"),
+		("Circle (back)", "Esc, C or Delete"),
+		("Square", "R"),
+		("Triangle", "F"),
+		("L1 and R1", "Q and E"),
+		("L2", "Right click or Z"),
+		("R2", "Left click or X"),
+		("L3", "Left Shift"),
+		("R3", "Middle click or V"),
+		("Options", "Tab or O"),
+		("Create", "M"),
+		("Touchpad", "T"),
+		("PS button", "P"),
+	]
 
 	private var videoTab: some View {
 		@Bindable var model = model
