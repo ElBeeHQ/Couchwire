@@ -145,6 +145,10 @@ final class StreamSession {
 	@ObservationIgnored private nonisolated(unsafe) var handle: OpaquePointer?
 	@ObservationIgnored private let media: MediaSink
 	@ObservationIgnored private var input: ControllerInput?
+	/// The stream window's keyboard and mouse, merged into the controller state.
+	@ObservationIgnored private(set) var keyboardMouse: KeyboardMouseInput?
+	/// The pointer is captured for mouse look (Esc lets it go).
+	private(set) var pointerCaptured = false
 	@ObservationIgnored private var activity: NSObjectProtocol?
 	@ObservationIgnored private var box: Unmanaged<MediaSink>?
 	@ObservationIgnored private var statsTimer: Timer?
@@ -314,6 +318,9 @@ final class StreamSession {
 		}
 		input.onMuteButton = { [weak self] in self?.toggleMicrophone() }
 		self.input = input
+		let keyboardMouse = KeyboardMouseInput { [weak input] in input?.setKeyboardMouse($0) }
+		keyboardMouse.onCaptureChange = { [weak self] in self?.pointerCaptured = $0 }
+		self.keyboardMouse = keyboardMouse
 		media.input = input
 		// Keep the system out of App Nap / timer coalescing while streaming.
 		activity = ProcessInfo.processInfo.beginActivity(
@@ -667,6 +674,8 @@ final class StreamSession {
 		pinger?.stop()
 		pinger = nil
 		media.input = nil
+		keyboardMouse?.releaseAll()
+		keyboardMouse = nil
 		input?.stop()
 		input = nil
 		media.audio.stop()
