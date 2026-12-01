@@ -165,7 +165,7 @@ final class AudioPlayer: @unchecked Sendable {
 ///
 /// The reserve starts at `minimum` and grows by 20 ms each time it runs dry (a gap you'd hear),
 /// up to `maximum`. After 10 s without a gap it shrinks by 5 ms, back towards `minimum`. A backlog
-/// is worked off by playing about 2% faster, which you can't hear, rather than by skipping ahead.
+/// is worked off by playing 2% faster, blending neighbouring frames, which you can't hear, rather than by skipping ahead.
 ///
 /// With `fastRecovery` (home), once there's been no gap for 30 s it shrinks by 10 ms every 3 s
 /// instead, and works off anything over the reserve, so it's back to normal in about half a
@@ -197,7 +197,11 @@ final class PCMRingBuffer: @unchecked Sendable {
 	private var target: Int
 	private var framesPlayed = 0
 	private var lastChange = 0
-	private var skipPhase = 0
+	/// While catching up: how far between two frames the next one is read, so it can be blended
+	/// from both. Moves on by `catchUpStep` a frame.
+	private var catchUpFraction = 0.0
+	/// Catching up plays 2% faster.
+	private static let catchUpStep = 0.02
 	private var underrunsTotal = 0
 	/// Ramps the first few frames after a gap up from silence, so restarts don't click.
 	private var fadeIn = 0
@@ -282,20 +286,34 @@ final class PCMRingBuffer: @unchecked Sendable {
 			if available {
 				let gain: Float = fadeIn > 0 ? Float(64 - fadeIn) / 64 : 1
 				if fadeIn > 0 { fadeIn -= 1 }
-				for ch in 0..<min(channels, abl.count) {
-					abl[ch].mData!.assumingMemoryBound(to: Float.self)[frame] =
-						Float(storage[(readIndex + ch) % cap]) / 32768.0 * gain
-				}
-				readIndex += channels
-				count -= channels
-				// Well over the reserve: drop one frame in 50 to catch up gently.
-				if count / channels > (settled ? target + step : target * 2 + step) {
-					skipPhase += 1
-					if skipPhase >= 50, count >= channels {
-						skipPhase = 0
+				// Well over the reserve: play 2% faster to catch up gently, blending neighbouring frames
+				// so the sound stays smooth (dropping whole frames clicked on steady tones). Once back
+				// under, carry on to the next whole frame before playing normally again.
+				let over = count / channels > (settled ? target + step : target * 2 + step)
+				if !over, catchUpFraction < Self.catchUpStep { catchUpFraction = 0 }
+				if (over || catchUpFraction > 0), count >= 2 * channels {
+					let t = Float(catchUpFraction)
+					for ch in 0..<min(channels, abl.count) {
+						let a = Float(storage[(readIndex + ch) % cap])
+						let b = Float(storage[(readIndex + channels + ch) % cap])
+						abl[ch].mData!.assumingMemoryBound(to: Float.self)[frame] = (a + (b - a) * t) / 32768.0 * gain
+					}
+					readIndex += channels
+					count -= channels
+					catchUpFraction += Self.catchUpStep
+					if catchUpFraction >= 1 {
+						catchUpFraction -= 1
 						readIndex += channels
 						count -= channels
 					}
+				} else {
+					catchUpFraction = 0
+					for ch in 0..<min(channels, abl.count) {
+						abl[ch].mData!.assumingMemoryBound(to: Float.self)[frame] =
+							Float(storage[(readIndex + ch) % cap]) / 32768.0 * gain
+					}
+					readIndex += channels
+					count -= channels
 				}
 			} else {
 				for ch in 0..<min(channels, abl.count) {
