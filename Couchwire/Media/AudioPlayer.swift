@@ -110,6 +110,9 @@ final class AudioPlayer: @unchecked Sendable {
 	/// How long the mic keeps running after a mute before the input is released (and the
 	/// orange indicator goes out). Quick mute/unmute within this window is seamless.
 	static let micReleaseDelay: TimeInterval = 5 * 60
+	/// Much shorter with a Bluetooth microphone (AirPods, say): while it's in use the headset stays
+	/// in its call mode, which makes the game sound muffled and mono.
+	static let bluetoothMicReleaseDelay: TimeInterval = 5
 	private var micRelease: DispatchWorkItem?
 
 	/// Unmutes (starting the mic if needed) or mutes. Muting drops your voice at once and
@@ -125,7 +128,8 @@ final class AudioPlayer: @unchecked Sendable {
 		microphone.muted = true
 		let release = DispatchWorkItem { [microphone] in microphone.stop() }
 		micRelease = release
-		DispatchQueue.main.asyncAfter(deadline: .now() + Self.micReleaseDelay, execute: release)
+		let delay = MicrophoneCapture.inputIsBluetooth ? Self.bluetoothMicReleaseDelay : Self.micReleaseDelay
+		DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: release)
 		return false
 	}
 

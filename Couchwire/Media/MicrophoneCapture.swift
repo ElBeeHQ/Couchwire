@@ -53,6 +53,22 @@ final class MicrophoneCapture: @unchecked Sendable {
 
 	var isRunning: Bool { engine != nil }
 
+	/// Whether the Mac's sound input is a Bluetooth device, such as AirPods.
+	static var inputIsBluetooth: Bool {
+		var device = AudioDeviceID(0)
+		var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+		var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+												 mScope: kAudioObjectPropertyScopeGlobal,
+												 mElement: kAudioObjectPropertyElementMain)
+		guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr,
+			  device != 0 else { return false }
+		var transport: UInt32 = 0
+		size = UInt32(MemoryLayout<UInt32>.size)
+		address.mSelector = kAudioDevicePropertyTransportType
+		guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &transport) == noErr else { return false }
+		return transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
+	}
+
 	/// Starts capturing. Returns false if the input can't be used.
 	func start() -> Bool {
 		if engine != nil { return true }
