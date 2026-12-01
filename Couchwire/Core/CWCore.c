@@ -313,7 +313,8 @@ struct CWSession {
 	ChiakiOpusDecoder opus;
 	/// Microphone: 48 kHz stereo 16-bit PCM in, 480-frame Opus packets out to the console.
 	ChiakiOpusEncoder mic;
-	bool mic_connected;
+	/// Set on the main thread once libchiaki has connected the microphone; read on the audio tap's thread.
+	atomic_bool mic_connected;
 	CWSessionCallbacks cb;
 	char *host;
 	bool started;
@@ -847,14 +848,15 @@ int cw_session_set_controller(CWSession *s, const CWControllerState *in)
 
 int cw_session_mic_set_muted(CWSession *s, bool muted)
 {
-	if(!s->mic_connected)
+	if(!atomic_load_explicit(&s->mic_connected, memory_order_acquire))
 	{
 		if(muted)
 			return 0;
 		ChiakiErrorCode err = chiaki_session_connect_microphone(&s->session);
 		if(err != CHIAKI_ERR_SUCCESS)
 			return (int)err;
-		s->mic_connected = true;
+		// Release: the tap thread sees the connected microphone before it sees the flag.
+		atomic_store_explicit(&s->mic_connected, true, memory_order_release);
 	}
 	// libchiaki's flag is inverted: it takes the *current* state, so true sends unmute
 	// (see ctrl_message_toggle_microphone).
@@ -863,7 +865,7 @@ int cw_session_mic_set_muted(CWSession *s, bool muted)
 
 void cw_session_mic_frame(CWSession *s, int16_t *pcm)
 {
-	if(s->mic_connected)
+	if(atomic_load_explicit(&s->mic_connected, memory_order_acquire))
 		chiaki_opus_encoder_frame(pcm, &s->mic);
 }
 
