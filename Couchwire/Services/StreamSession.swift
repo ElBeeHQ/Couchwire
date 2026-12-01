@@ -693,7 +693,7 @@ final class StreamSession {
 		keyboardMouse = nil
 		input?.stop()
 		input = nil
-		media.audio.stop()
+		media.audio.finish()
 		micOn = false
 		if let activity { ProcessInfo.processInfo.endActivity(activity) }
 		activity = nil
@@ -706,10 +706,13 @@ final class StreamSession {
 		if internet != nil { cw_session_psn_cancel(h) }
 		// cw_session_free joins libchiaki's thread; never do that on the main thread.
 		let bits = UInt(bitPattern: h)
+		let audio = media.audio
 		DispatchQueue.global(qos: .userInitiated).async { [connecting] in
 			connecting.wait()
 			cw_session_free(OpaquePointer(bitPattern: bits))
 			box?.release()
+			// libchiaki's threads are gone, so nothing can restart the engine now.
+			DispatchQueue.main.async { audio.stopPlayback() }
 		}
 	}
 }

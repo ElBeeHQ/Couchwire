@@ -7,7 +7,14 @@ import os
 final class AudioPlayer: @unchecked Sendable {
 	private let engine = AVAudioEngine()
 	private var sourceNode: AVAudioSourceNode?
-	private var ring: PCMRingBuffer?
+	/// The ring libchiaki writes into, read for the stats panel on the main thread. Guarded: the main
+	/// thread ends playback while libchiaki's audio thread may still be writing.
+	private struct Shared {
+		var ring: PCMRingBuffer?
+		/// After `finish`: libchiaki's last sound is ignored and playback isn't restarted.
+		var finished = false
+	}
+	private let shared = OSAllocatedUnfairLock(initialState: Shared())
 	/// Runs on its own engine; see MicrophoneCapture.
 	let microphone = MicrophoneCapture()
 	private let log = Logger(subsystem: "Couchwire", category: "Audio")
@@ -23,7 +30,7 @@ final class AudioPlayer: @unchecked Sendable {
 
 	/// The reserve now and how many gaps there have been, for the stats panel.
 	var status: (bufferedMs: Double, targetMs: Double, gaps: Int)? {
-		ring?.status(sampleRate: sampleRate)
+		shared.withLock { $0.ring }?.status(sampleRate: sampleRate)
 	}
 
 	var volume: Float {
@@ -31,7 +38,9 @@ final class AudioPlayer: @unchecked Sendable {
 		set { engine.mainMixerNode.outputVolume = newValue }
 	}
 
+	/// libchiaki's audio thread, when the stream's format is known.
 	func configure(channels: Int, sampleRate: Double) {
+		guard !shared.withLock({ $0.finished }) else { return }
 		if let sourceNode {
 			engine.stop()
 			engine.detach(sourceNode)
@@ -39,7 +48,7 @@ final class AudioPlayer: @unchecked Sendable {
 		}
 		let ring = PCMRingBuffer(sampleRate: sampleRate, channels: channels,
 								 minimum: minimumLatency, maximum: maximumLatency, fastRecovery: fastRecovery)
-		self.ring = ring
+		shared.withLock { $0.ring = ring }
 		self.sampleRate = sampleRate
 
 		guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate,
@@ -60,8 +69,9 @@ final class AudioPlayer: @unchecked Sendable {
 		}
 	}
 
+	/// libchiaki's audio thread.
 	func enqueue(_ samples: UnsafeBufferPointer<Int16>) {
-		ring?.write(samples)
+		shared.withLock { $0.ring }?.write(samples)
 	}
 
 	/// How long the mic keeps running after a mute before the input is released (and the
@@ -86,17 +96,29 @@ final class AudioPlayer: @unchecked Sendable {
 		return false
 	}
 
-	func stop() {
+	/// The stream is ending. Main thread, before the session is freed: the microphone stops at once,
+	/// as its frames go to the session, and no more sound is taken from libchiaki (what's already
+	/// buffered plays out, then silence). The engine is stopped by `stopPlayback` once the session's
+	/// threads have finished.
+	func finish() {
 		microphone.send = nil
 		micRelease?.cancel()
 		micRelease = nil
 		microphone.stop()
+		shared.withLock {
+			$0.ring = nil
+			$0.finished = true
+		}
+	}
+
+	/// Stops the engine. Main thread, after the session is freed: libchiaki's audio thread, which can
+	/// restart the engine in `configure`, has finished by then.
+	func stopPlayback() {
 		engine.stop()
 		if let sourceNode {
 			engine.detach(sourceNode)
 		}
 		sourceNode = nil
-		ring = nil
 	}
 }
 
