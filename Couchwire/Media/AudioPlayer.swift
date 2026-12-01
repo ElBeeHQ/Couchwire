@@ -15,6 +15,10 @@ final class AudioPlayer: @unchecked Sendable {
 		var finished = false
 	}
 	private let shared = OSAllocatedUnfairLock(initialState: Shared())
+	/// The source node's format, to connect it again after the output device changes.
+	private var sourceFormat: AVAudioFormat?
+	private var configObserver: NSObjectProtocol?
+	private var restart: DispatchWorkItem?
 	/// Runs on its own engine; see MicrophoneCapture.
 	let microphone = MicrophoneCapture()
 	private let log = Logger(subsystem: "Couchwire", category: "Audio")
@@ -59,13 +63,42 @@ final class AudioPlayer: @unchecked Sendable {
 			return noErr
 		}
 		sourceNode = node
+		sourceFormat = format
 		engine.attach(node)
 		engine.connect(node, to: engine.mainMixerNode, format: format)
+		// macOS stops the engine when the output device's format changes: headphones or AirPods
+		// plugged in or out, or AirPods switching to their headset mode when the mic comes on.
+		if configObserver == nil {
+			configObserver = NotificationCenter.default.addObserver(
+				forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+			) { [weak self] _ in self?.scheduleRestart() }
+		}
 		do {
 			try engine.start()
 			log.info("Audio started: \(channels) ch @ \(sampleRate) Hz")
 		} catch {
 			log.error("Audio engine failed to start: \(error.localizedDescription, privacy: .public)")
+		}
+	}
+
+	/// Several changes often come in a row while a device switches over: wait for them to settle.
+	private func scheduleRestart() {
+		restart?.cancel()
+		let work = DispatchWorkItem { [weak self] in self?.restartAfterDeviceChange() }
+		restart = work
+		DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+	}
+
+	/// Main thread. Starts the engine again on the new device; the ring buffer has kept filling, and
+	/// throws away what's gone stale.
+	private func restartAfterDeviceChange() {
+		guard !shared.withLock({ $0.finished }), let sourceNode, let sourceFormat, !engine.isRunning else { return }
+		engine.connect(sourceNode, to: engine.mainMixerNode, format: sourceFormat)
+		do {
+			try engine.start()
+			log.notice("Audio restarted after the output device changed")
+		} catch {
+			log.error("Audio couldn't restart after the output device changed: \(error.localizedDescription, privacy: .public)")
 		}
 	}
 
@@ -114,6 +147,10 @@ final class AudioPlayer: @unchecked Sendable {
 	/// Stops the engine. Main thread, after the session is freed: libchiaki's audio thread, which can
 	/// restart the engine in `configure`, has finished by then.
 	func stopPlayback() {
+		if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+		configObserver = nil
+		restart?.cancel()
+		restart = nil
 		engine.stop()
 		if let sourceNode {
 			engine.detach(sourceNode)
