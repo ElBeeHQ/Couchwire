@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.2.9: Keyboard and mouse
+
+*1 December 2026*
+
+You can now play with your Mac's keyboard and mouse, with or without a controller. Couchwire also tells you when macOS or another app is getting in the way of your network.
+
+### Added
+
+- **Keyboard and mouse.** WASD moves, the arrow keys are the D-pad, Space is Cross and Esc is Circle, so it closes menus. Click into the stream and the mouse looks around: left click is R2 and right click is L2. A banner shows while the mouse is in use, and Esc gets your pointer back. Keys and the mouse work alongside a connected controller. Settings has a new Controls tab with the full key list, mouse sensitivity and an option to invert looking up and down. To leave full screen, press **Control-Command-F**.
+- **A warning when macOS blocks Couchwire from your network.** macOS can sometimes cut Couchwire off from your local network without asking, for example after the Mac changes network or you switch to another Mac account and back. Couchwire now says so in the console list, with a button to the Local Network settings and how to fix it.
+- **A tip when another app interrupts your Wi-Fi.** Apps that look for nearby devices over AirDrop's Wi-Fi make the stream stutter every few minutes. When Couchwire sees this happening, it says so and suggests what to quit or turn off.
+
 ## v0.2.8: Sharper picture on Retina screens
 
 *29 November 2026*
