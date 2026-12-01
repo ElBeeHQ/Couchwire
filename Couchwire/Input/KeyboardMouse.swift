@@ -119,48 +119,98 @@ struct KeyboardMouseState {
 	}
 }
 
-/// Turns mouse movement into right-stick tilt: the faster the mouse moves, the further the
-/// stick tilts. Games read a stick as a turning speed, so this feels like mouse look.
+/// Turns mouse and trackpad movement into right-stick tilt: the faster the pointer moves, the further
+/// the stick tilts. Games read a stick as a turning speed, so this feels like mouse look.
+///
+/// Speed is measured from the events' own timestamps, not per tick. A trackpad reports about 60 times
+/// a second and a mouse up to 1000, while the stick is sent 120 times a second; counting movement per
+/// tick made a trackpad's speed jump between nothing and double on alternate ticks, so the stick
+/// shook and averaged well short of where it should be.
 struct MouseStick {
 	/// 1 is the default; the setting runs from 0.25 to 4.
 	var sensitivity: Double = 1
 	var invertY = false
-	/// Mouse speed, in points per second, that tilts the stick fully at sensitivity 1.
-	static let fullSpeed: Double = 2400
+	/// Pointer speed, in points per second, that tilts the stick fully at sensitivity 1.
+	static let fullSpeed: Double = 1500
 	/// The least tilt that moves at all, so slow movements get past a game's dead zone.
-	static let lift: Double = 0.18
-	/// How much of the gap to the new tilt each tick closes, to smooth out uneven mouse reports.
-	static let smoothing: Double = 0.5
+	static let lift: Double = 0.2
+	/// Below 1, slow and middling speeds tilt further than a straight line would, for finer aim
+	/// without a slow feel.
+	static let curve: Double = 0.7
+	/// Movement over at least this long is averaged, to even out uneven reports.
+	static let window: Double = 0.03
+	/// The stick centres once no movement has arrived for this long, or for 2.5 report intervals if
+	/// that's longer.
+	static let stopAfter: Double = 0.025
+	/// A gap between reports longer than this is a pause, not the report rate.
+	static let longestGap: Double = 0.05
 
-	private var pendingX = 0.0, pendingY = 0.0
+	private struct Sample { var t, dx, dy: Double }
+	private var samples: [Sample] = []
+	/// Time between reports, learned from the events.
+	private(set) var interval: Double = 1.0 / 60
+	private var intervalLearned = false
+	/// Pointer speed at the last tick, in points per second.
+	private(set) var speed = 0.0
 	private var x = 0.0, y = 0.0
 
-	mutating func move(dx: Double, dy: Double) {
-		pendingX += dx
-		pendingY += invertY ? -dy : dy
+	/// One movement report; `t` is the event's own time, in seconds since startup.
+	mutating func move(dx: Double, dy: Double, at t: Double) {
+		if let last = samples.last {
+			let gap = t - last.t
+			if gap > 0, gap < Self.longestGap {
+				let g = max(0.000_25, gap)
+				interval = intervalLearned ? interval + (g - interval) * 0.2 : g
+				intervalLearned = true
+			}
+		}
+		samples.append(Sample(t: t, dx: dx, dy: invertY ? -dy : dy))
 	}
 
 	mutating func reset() {
-		pendingX = 0; pendingY = 0; x = 0; y = 0
+		samples.removeAll()
+		speed = 0; x = 0; y = 0
 	}
 
-	/// Folds in the movement since the last tick and returns the stick position (Y down positive).
-	mutating func tick(dt: Double) -> (x: Int16, y: Int16) {
-		guard dt > 0 else { return current }
-		let vx = pendingX / dt, vy = pendingY / dt
-		pendingX = 0; pendingY = 0
-		let speed = (vx * vx + vy * vy).squareRoot()
-		var tx = 0.0, ty = 0.0
-		if speed > 1 {
-			let tilt = min(1, Self.lift + (1 - Self.lift) * speed * sensitivity / Self.fullSpeed)
-			tx = vx / speed * tilt
-			ty = vy / speed * tilt
+	/// Tilt, from 0 to 1, for a pointer speed.
+	static func tilt(speed: Double, sensitivity: Double) -> Double {
+		guard speed > 0.5 else { return 0 }
+		let share = min(1, speed * sensitivity / fullSpeed)
+		return lift + (1 - lift) * pow(share, curve)
+	}
+
+	/// Returns the stick position at `now` (same clock as the events; Y down positive).
+	mutating func tick(at now: Double) -> (x: Int16, y: Int16) {
+		let stop = max(Self.stopAfter, 2.5 * interval)
+		guard let last = samples.last, now - last.t <= stop else {
+			reset()
+			return current
 		}
-		x += (tx - x) * Self.smoothing
-		y += (ty - y) * Self.smoothing
-		if tx == 0, ty == 0, abs(x) < 0.02, abs(y) < 0.02 { x = 0; y = 0 }
+		let from = now - max(Self.window, 3 * interval)
+		if let keep = samples.firstIndex(where: { $0.t >= from }) {
+			samples.removeFirst(keep)
+		} else {
+			samples.removeAll()
+		}
+		guard let first = samples.first else { reset(); return current }
+		// Each report carries the movement since the one before, so n reports cover n intervals.
+		let span = last.t - first.t + interval
+		var sx = 0.0, sy = 0.0
+		for s in samples { sx += s.dx; sy += s.dy }
+		let vx = sx / span, vy = sy / span
+		speed = (vx * vx + vy * vy).squareRoot()
+		let tilt = Self.tilt(speed: speed, sensitivity: sensitivity)
+		if tilt > 0 {
+			x = vx / speed * tilt
+			y = vy / speed * tilt
+		} else {
+			x = 0; y = 0
+		}
 		return current
 	}
+
+	/// How far the stick is tilted, from 0 to 1.
+	var tilt: Double { min(1, (x * x + y * y).squareRoot()) }
 
 	private var current: (x: Int16, y: Int16) {
 		(Int16(clamping: Int((x * 32767).rounded())), Int16(clamping: Int((y * 32767).rounded())))
@@ -195,7 +245,7 @@ final class KeyboardMouseInput {
 	private let send: (KeyboardMouseOutput) -> Void
 	private var last = KeyboardMouseOutput()
 	private var timer: Timer?
-	private var lastTick: CFTimeInterval = 0
+	private var look = LookStats()
 	private weak var capturedWindow: NSWindow?
 	private var windowAcceptedMoves = false
 	/// Takes mouse movement while captured and swallows it, so it never reaches SwiftUI's hover
@@ -270,13 +320,18 @@ final class KeyboardMouseInput {
 			matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
 		) { [weak self] event in
 			guard let self, captured, event.window === capturedWindow else { return event }
-			stick.move(dx: Double(event.deltaX), dy: Double(event.deltaY))
+			let now = ProcessInfo.processInfo.systemUptime
+			// Event times share the uptime clock; fall back to now if one is missing or far off.
+			let t = event.timestamp > 0 && abs(event.timestamp - now) < 1 ? event.timestamp : now
+			let dx = Double(event.deltaX), dy = Double(event.deltaY)
+			stick.move(dx: dx, dy: dy, at: t)
+			look.event(distance: (dx * dx + dy * dy).squareRoot(), subtype: Int(event.subtype.rawValue))
 			return nil
 		}
 		CGAssociateMouseAndMouseCursorPosition(0)
 		NSCursor.hide()
 		captured = true
-		lastTick = CACurrentMediaTime()
+		look = LookStats(start: ProcessInfo.processInfo.systemUptime)
 		let t = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] _ in
 			MainActor.assumeIsolated { self?.tick() }
 		}
@@ -314,13 +369,47 @@ final class KeyboardMouseInput {
 	}
 
 	private func tick() {
-		let now = CACurrentMediaTime()
-		let dt = now - lastTick
-		lastTick = now
-		let s = stick.tick(dt: dt)
-		state.mouseStick = s
+		let now = ProcessInfo.processInfo.systemUptime
+		state.mouseStick = stick.tick(at: now)
+		look.tick(speed: stick.speed, tilt: stick.tilt)
+		if now - look.start >= 1 {
+			if look.events > 0 { log.notice("\(self.look.line(seconds: now - self.look.start, interval: self.stick.interval, sensitivity: self.stick.sensitivity), privacy: .public)") }
+			look = LookStats(start: now)
+		}
 		state.releaseMouseButtons(notIn: NSEvent.pressedMouseButtons)
 		emit()
+	}
+
+	/// A second of mouse look, logged so the feel can be checked against real numbers.
+	private struct LookStats {
+		var start: Double = 0
+		var events = 0
+		var distance = 0.0
+		var subtypes = Set<Int>()
+		var movingTicks = 0
+		var speedSum = 0.0, speedMax = 0.0
+		var tiltSum = 0.0, tiltMax = 0.0
+
+		mutating func event(distance d: Double, subtype: Int) {
+			events += 1
+			distance += d
+			subtypes.insert(subtype)
+		}
+
+		mutating func tick(speed: Double, tilt: Double) {
+			guard tilt > 0 else { return }
+			movingTicks += 1
+			speedSum += speed; speedMax = max(speedMax, speed)
+			tiltSum += tilt; tiltMax = max(tiltMax, tilt)
+		}
+
+		func line(seconds: Double, interval: Double, sensitivity: Double) -> String {
+			let n = Double(max(1, movingTicks))
+			return String(format: "Mouse look: %.0f events/s every %.1f ms, %.0f pt, speed avg %.0f max %.0f pt/s, "
+						  + "tilt avg %.2f max %.2f, sensitivity %.2f, subtype %@",
+						  Double(events) / seconds, interval * 1000, distance, speedSum / n, speedMax,
+						  tiltSum / n, tiltMax, sensitivity, subtypes.sorted().map(String.init).joined(separator: ","))
+		}
 	}
 
 	private func emit() {
