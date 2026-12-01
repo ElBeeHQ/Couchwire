@@ -154,6 +154,9 @@ final class StreamSession {
 	@ObservationIgnored private var activity: NSObjectProtocol?
 	@ObservationIgnored private var box: Unmanaged<MediaSink>?
 	@ObservationIgnored private var statsTimer: Timer?
+	/// When the stream started playing, and when the decoder was last rebuilt for frames that never showed.
+	@ObservationIgnored private var streamingSince: CFTimeInterval = 0
+	@ObservationIgnored private var lastDecoderRebuild: CFTimeInterval = 0
 	@ObservationIgnored private var pinger: ConsolePinger?
 	/// Internet play: held while cw_session_psn_connect runs, so the session isn't freed under it.
 	@ObservationIgnored private let connecting = DispatchGroup()
@@ -442,6 +445,7 @@ final class StreamSession {
 		keepCoreLog = false
 		Self.timing.notice("Streaming after \(self.elapsed, privacy: .public) s (\(self.internet != nil ? "internet" : self.isHome ? "home" : "direct", privacy: .public))")
 		phase = .streaming
+		streamingSince = CACurrentMediaTime()
 		hasStreamed = true
 		// Just after a network change (a reconnect, usually) the Wi-Fi is still settling: give it longer
 		// before judging the stream, so the banner and automatic quality aren't misled.
@@ -530,6 +534,15 @@ final class StreamSession {
 		if silent > (PathWatcher.shared.secondsSinceChange < 15 ? 1.5 : 6) {
 			reportLost()
 			return
+		}
+		// Video arriving but none reaching the screen: the decoder has stopped working (it can after a GPU
+		// reset). Build a new one from a fresh keyframe rather than leave the picture frozen.
+		let now = CACurrentMediaTime()
+		let unseen = statsCollector.secondsSinceLastShown ?? (now - streamingSince)
+		if silent < 1, unseen > 2, now - lastDecoderRebuild > 3 {
+			lastDecoderRebuild = now
+			Self.timing.notice("No frame shown for \(unseen, format: .fixed(precision: 1)) s while video arrives; rebuilding the decoder")
+			media.decoder.rebuild()
 		}
 		var snapshot = statsCollector.snapshot()
 		var net = CWNetworkStats()

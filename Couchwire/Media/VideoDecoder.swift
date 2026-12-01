@@ -23,6 +23,9 @@ final class VideoDecoder: @unchecked Sendable {
 	private var session: VTDecompressionSession?
 	private var parameterSets: [UInt8: Data] = [:] // keyed by NAL type
 	private var waitingForKeyframe = true
+	/// Set from the main thread when frames arrive but none reach the screen; the receive thread
+	/// then drops the session and builds a new one from the next keyframe.
+	private let rebuildRequested = OSAllocatedUnfairLock(initialState: false)
 	private let log = Logger(subsystem: "Couchwire", category: "Video")
 	/// Whether the first frame after a format change has been checked for HDR, for the log.
 	/// Cleared on the receive thread, read on VideoToolbox's.
@@ -89,6 +92,11 @@ final class VideoDecoder: @unchecked Sendable {
 			return recover()
 		}
 
+		if rebuildRequested.withLock({ requested in defer { requested = false }; return requested }) {
+			log.error("Frames arrive but none are shown; building a new decoder session")
+			dropSession(wait: true)
+		}
+
 		// Parameter sets are copied out (they're tiny and kept); frame NAL units are copied once,
 		// straight into the sample's block buffer.
 		var frameNALs: [Range<Int>] = []
@@ -114,7 +122,9 @@ final class VideoDecoder: @unchecked Sendable {
 			}
 		}
 
-		if sawParameterSet || formatDescription == nil {
+		// Also when there's no session (it died, or couldn't be made): the parameter sets are kept, so a
+		// keyframe that repeats them still builds a new one.
+		if sawParameterSet || formatDescription == nil || (session == nil && isKeyframe) {
 			if let desc = makeFormatDescription() {
 				let changed = formatDescription.map { !CMFormatDescriptionEqual($0, otherFormatDescription: desc) } ?? true
 				formatDescription = desc
@@ -140,7 +150,7 @@ final class VideoDecoder: @unchecked Sendable {
 		if status != noErr {
 			log.error("DecodeFrame failed: \(status)")
 			stats.decodeFailed()
-			if status == kVTInvalidSessionErr { self.session = nil }
+			if status == kVTInvalidSessionErr { dropSession(wait: false) }
 			return recover()
 		}
 		return true
@@ -223,7 +233,25 @@ final class VideoDecoder: @unchecked Sendable {
 		}
 	}
 
+	/// Builds a new decoder session from the next keyframe, for when frames arrive but none reach
+	/// the screen. Any thread.
+	func rebuild() {
+		rebuildRequested.withLock { $0 = true }
+		requestKeyframe?()
+	}
+
 	// MARK: - Private
+
+	/// Ends the session; the next keyframe makes a new one. Receive thread only. A session that has
+	/// stopped working isn't waited for.
+	private func dropSession(wait: Bool) {
+		if let session {
+			if wait { VTDecompressionSessionWaitForAsynchronousFrames(session) }
+			VTDecompressionSessionInvalidate(session)
+		}
+		session = nil
+		waitingForKeyframe = true
+	}
 
 	private func recover() -> Bool {
 		waitingForKeyframe = true

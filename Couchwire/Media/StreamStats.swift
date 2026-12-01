@@ -126,6 +126,12 @@ final class StreamStats: @unchecked Sendable {
 		return locked { lastArrival > 0 ? now - lastArrival : 0 }
 	}
 
+	/// How long since a frame last went to the screen, or nil before the first one.
+	var secondsSinceLastShown: Double? {
+		let now = CACurrentMediaTime()
+		return locked { lastShown > 0 ? now - lastShown : nil }
+	}
+
 	/// The latest frame is due on screen at `at` (host time).
 	func frameShown(at: CFTimeInterval) {
 		locked {
