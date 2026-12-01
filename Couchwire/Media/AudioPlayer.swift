@@ -7,7 +7,18 @@ import os
 final class AudioPlayer: @unchecked Sendable {
 	private let engine = AVAudioEngine()
 	private var sourceNode: AVAudioSourceNode?
-	private var ring: PCMRingBuffer?
+	/// The ring libchiaki writes into, read for the stats panel on the main thread. Guarded: the main
+	/// thread ends playback while libchiaki's audio thread may still be writing.
+	private struct Shared {
+		var ring: PCMRingBuffer?
+		/// After `finish`: libchiaki's last sound is ignored and playback isn't restarted.
+		var finished = false
+	}
+	private let shared = OSAllocatedUnfairLock(initialState: Shared())
+	/// The source node's format, to connect it again after the output device changes.
+	private var sourceFormat: AVAudioFormat?
+	private var configObserver: NSObjectProtocol?
+	private var restart: DispatchWorkItem?
 	/// Runs on its own engine; see MicrophoneCapture.
 	let microphone = MicrophoneCapture()
 	private let log = Logger(subsystem: "Couchwire", category: "Audio")
@@ -23,7 +34,7 @@ final class AudioPlayer: @unchecked Sendable {
 
 	/// The reserve now and how many gaps there have been, for the stats panel.
 	var status: (bufferedMs: Double, targetMs: Double, gaps: Int)? {
-		ring?.status(sampleRate: sampleRate)
+		shared.withLock { $0.ring }?.status(sampleRate: sampleRate)
 	}
 
 	var volume: Float {
@@ -31,7 +42,9 @@ final class AudioPlayer: @unchecked Sendable {
 		set { engine.mainMixerNode.outputVolume = newValue }
 	}
 
+	/// libchiaki's audio thread, when the stream's format is known.
 	func configure(channels: Int, sampleRate: Double) {
+		guard !shared.withLock({ $0.finished }) else { return }
 		if let sourceNode {
 			engine.stop()
 			engine.detach(sourceNode)
@@ -39,7 +52,7 @@ final class AudioPlayer: @unchecked Sendable {
 		}
 		let ring = PCMRingBuffer(sampleRate: sampleRate, channels: channels,
 								 minimum: minimumLatency, maximum: maximumLatency, fastRecovery: fastRecovery)
-		self.ring = ring
+		shared.withLock { $0.ring = ring }
 		self.sampleRate = sampleRate
 
 		guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate,
@@ -50,8 +63,16 @@ final class AudioPlayer: @unchecked Sendable {
 			return noErr
 		}
 		sourceNode = node
+		sourceFormat = format
 		engine.attach(node)
 		engine.connect(node, to: engine.mainMixerNode, format: format)
+		// macOS stops the engine when the output device's format changes: headphones or AirPods
+		// plugged in or out, or AirPods switching to their headset mode when the mic comes on.
+		if configObserver == nil {
+			configObserver = NotificationCenter.default.addObserver(
+				forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+			) { [weak self] _ in self?.scheduleRestart() }
+		}
 		do {
 			try engine.start()
 			log.info("Audio started: \(channels) ch @ \(sampleRate) Hz")
@@ -60,13 +81,38 @@ final class AudioPlayer: @unchecked Sendable {
 		}
 	}
 
+	/// Several changes often come in a row while a device switches over: wait for them to settle.
+	private func scheduleRestart() {
+		restart?.cancel()
+		let work = DispatchWorkItem { [weak self] in self?.restartAfterDeviceChange() }
+		restart = work
+		DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+	}
+
+	/// Main thread. Starts the engine again on the new device; the ring buffer has kept filling, and
+	/// throws away what's gone stale.
+	private func restartAfterDeviceChange() {
+		guard !shared.withLock({ $0.finished }), let sourceNode, let sourceFormat, !engine.isRunning else { return }
+		engine.connect(sourceNode, to: engine.mainMixerNode, format: sourceFormat)
+		do {
+			try engine.start()
+			log.notice("Audio restarted after the output device changed")
+		} catch {
+			log.error("Audio couldn't restart after the output device changed: \(error.localizedDescription, privacy: .public)")
+		}
+	}
+
+	/// libchiaki's audio thread.
 	func enqueue(_ samples: UnsafeBufferPointer<Int16>) {
-		ring?.write(samples)
+		shared.withLock { $0.ring }?.write(samples)
 	}
 
 	/// How long the mic keeps running after a mute before the input is released (and the
 	/// orange indicator goes out). Quick mute/unmute within this window is seamless.
 	static let micReleaseDelay: TimeInterval = 5 * 60
+	/// Much shorter with a Bluetooth microphone (AirPods, say): while it's in use the headset stays
+	/// in its call mode, which makes the game sound muffled and mono.
+	static let bluetoothMicReleaseDelay: TimeInterval = 5
 	private var micRelease: DispatchWorkItem?
 
 	/// Unmutes (starting the mic if needed) or mutes. Muting drops your voice at once and
@@ -82,21 +128,38 @@ final class AudioPlayer: @unchecked Sendable {
 		microphone.muted = true
 		let release = DispatchWorkItem { [microphone] in microphone.stop() }
 		micRelease = release
-		DispatchQueue.main.asyncAfter(deadline: .now() + Self.micReleaseDelay, execute: release)
+		let delay = MicrophoneCapture.inputIsBluetooth ? Self.bluetoothMicReleaseDelay : Self.micReleaseDelay
+		DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: release)
 		return false
 	}
 
-	func stop() {
+	/// The stream is ending. Main thread, before the session is freed: the microphone stops at once,
+	/// as its frames go to the session, and no more sound is taken from libchiaki (what's already
+	/// buffered plays out, then silence). The engine is stopped by `stopPlayback` once the session's
+	/// threads have finished.
+	func finish() {
 		microphone.send = nil
 		micRelease?.cancel()
 		micRelease = nil
 		microphone.stop()
+		shared.withLock {
+			$0.ring = nil
+			$0.finished = true
+		}
+	}
+
+	/// Stops the engine. Main thread, after the session is freed: libchiaki's audio thread, which can
+	/// restart the engine in `configure`, has finished by then.
+	func stopPlayback() {
+		if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+		configObserver = nil
+		restart?.cancel()
+		restart = nil
 		engine.stop()
 		if let sourceNode {
 			engine.detach(sourceNode)
 		}
 		sourceNode = nil
-		ring = nil
 	}
 }
 
@@ -106,7 +169,7 @@ final class AudioPlayer: @unchecked Sendable {
 ///
 /// The reserve starts at `minimum` and grows by 20 ms each time it runs dry (a gap you'd hear),
 /// up to `maximum`. After 10 s without a gap it shrinks by 5 ms, back towards `minimum`. A backlog
-/// is worked off by playing about 2% faster, which you can't hear, rather than by skipping ahead.
+/// is worked off by playing 2% faster, blending neighbouring frames, which you can't hear, rather than by skipping ahead.
 ///
 /// With `fastRecovery` (home), once there's been no gap for 30 s it shrinks by 10 ms every 3 s
 /// instead, and works off anything over the reserve, so it's back to normal in about half a
@@ -138,7 +201,11 @@ final class PCMRingBuffer: @unchecked Sendable {
 	private var target: Int
 	private var framesPlayed = 0
 	private var lastChange = 0
-	private var skipPhase = 0
+	/// While catching up: how far between two frames the next one is read, so it can be blended
+	/// from both. Moves on by `catchUpStep` a frame.
+	private var catchUpFraction = 0.0
+	/// Catching up plays 2% faster.
+	private static let catchUpStep = 0.02
 	private var underrunsTotal = 0
 	/// Ramps the first few frames after a gap up from silence, so restarts don't click.
 	private var fadeIn = 0
@@ -223,20 +290,34 @@ final class PCMRingBuffer: @unchecked Sendable {
 			if available {
 				let gain: Float = fadeIn > 0 ? Float(64 - fadeIn) / 64 : 1
 				if fadeIn > 0 { fadeIn -= 1 }
-				for ch in 0..<min(channels, abl.count) {
-					abl[ch].mData!.assumingMemoryBound(to: Float.self)[frame] =
-						Float(storage[(readIndex + ch) % cap]) / 32768.0 * gain
-				}
-				readIndex += channels
-				count -= channels
-				// Well over the reserve: drop one frame in 50 to catch up gently.
-				if count / channels > (settled ? target + step : target * 2 + step) {
-					skipPhase += 1
-					if skipPhase >= 50, count >= channels {
-						skipPhase = 0
+				// Well over the reserve: play 2% faster to catch up gently, blending neighbouring frames
+				// so the sound stays smooth (dropping whole frames clicked on steady tones). Once back
+				// under, carry on to the next whole frame before playing normally again.
+				let over = count / channels > (settled ? target + step : target * 2 + step)
+				if !over, catchUpFraction < Self.catchUpStep { catchUpFraction = 0 }
+				if (over || catchUpFraction > 0), count >= 2 * channels {
+					let t = Float(catchUpFraction)
+					for ch in 0..<min(channels, abl.count) {
+						let a = Float(storage[(readIndex + ch) % cap])
+						let b = Float(storage[(readIndex + channels + ch) % cap])
+						abl[ch].mData!.assumingMemoryBound(to: Float.self)[frame] = (a + (b - a) * t) / 32768.0 * gain
+					}
+					readIndex += channels
+					count -= channels
+					catchUpFraction += Self.catchUpStep
+					if catchUpFraction >= 1 {
+						catchUpFraction -= 1
 						readIndex += channels
 						count -= channels
 					}
+				} else {
+					catchUpFraction = 0
+					for ch in 0..<min(channels, abl.count) {
+						abl[ch].mData!.assumingMemoryBound(to: Float.self)[frame] =
+							Float(storage[(readIndex + ch) % cap]) / 32768.0 * gain
+					}
+					readIndex += channels
+					count -= channels
 				}
 			} else {
 				for ch in 0..<min(channels, abl.count) {

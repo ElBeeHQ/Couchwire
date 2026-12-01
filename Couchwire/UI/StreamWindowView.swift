@@ -14,6 +14,9 @@ struct StreamWindowView: View {
 	/// The strip's Sound popover is open: don't hide the strip under it.
 	@State private var soundOpen = false
 	@State private var hideTask: Task<Void, Never>?
+	/// After a click captures the pointer for mouse look: a clear banner saying how to get it
+	/// back, which shrinks to a small reminder that stays while it's captured.
+	@State private var captureBannerFull = false
 
 	var body: some View {
 		// Only the black backdrop sizes the window. Everything else is an overlay, which
@@ -23,7 +26,8 @@ struct StreamWindowView: View {
 			.frame(minWidth: 640, minHeight: 360)
 			.overlay {
 				if let session = model.session {
-					VideoLayerView(layer: session.displayLayer, stats: session.statsCollector, upscaler: session.upscaler)
+					VideoLayerView(layer: session.displayLayer, stats: session.statsCollector, upscaler: session.upscaler,
+								   keyboardMouse: session.keyboardMouse)
 						// A quiet retry swaps in a new session with its own layer: build a fresh view for it,
 						// or the window keeps the old, empty layer and stays black.
 						.id(ObjectIdentifier(session))
@@ -74,6 +78,11 @@ struct StreamWindowView: View {
 						dismiss: { session.strugglingDismissed = true })
 					.padding(24)
 					.transition(.move(edge: .bottom).combined(with: .opacity))
+				} else if let session = model.session, session.phase == .streaming, session.peerWiFiCausing,
+						  !session.peerWiFiDismissed {
+					PeerWiFiBanner(dismiss: { session.peerWiFiDismissed = true })
+						.padding(24)
+						.transition(.move(edge: .bottom).combined(with: .opacity))
 				} else if let session = model.session, session.phase == .streaming, session.pictureSoft,
 						  !session.softDismissed {
 					SharpenBanner(
@@ -90,6 +99,24 @@ struct StreamWindowView: View {
 			.overlay {
 				if let session = model.session, session.phase == .streaming {
 					controls(for: session)
+				}
+			}
+			.overlay(alignment: .top) {
+				if let session = model.session, session.pointerCaptured {
+					PointerCapturedBanner(full: captureBannerFull)
+						.padding(.top, 24)
+						.allowsHitTesting(false)
+						.transition(.opacity)
+				}
+			}
+			.animation(.snappy(duration: 0.25), value: model.session?.pointerCaptured)
+			.animation(.snappy(duration: 0.25), value: captureBannerFull)
+			.onChange(of: model.session?.pointerCaptured) { _, captured in
+				captureBannerFull = captured == true
+				guard captured == true else { return }
+				Task {
+					try? await Task.sleep(for: .seconds(4))
+					captureBannerFull = false
 				}
 			}
 			.ignoresSafeArea()
@@ -262,7 +289,7 @@ private struct StrugglingBanner: View {
 				Text("Your connection is struggling").font(.headline)
 				Text((reason == .loss ? "Video is getting lost on the way." : "Frames are arriving late and unevenly.")
 					 + " Lower the quality for a smoother picture. The stream restarts, which takes a few seconds."
-					 + (airDrop ? " AirDrop can also cause this: try turning it off in Control Centre." : ""))
+					 + (airDrop ? " AirDrop, or an app that finds nearby devices, can also cause this: try turning AirDrop off in Control Centre and quitting such apps." : ""))
 					.font(.callout)
 					.foregroundStyle(.secondary)
 					.fixedSize(horizontal: false, vertical: true)
@@ -278,6 +305,38 @@ private struct StrugglingBanner: View {
 			.help("Keep this quality")
 			.accessibilityLabel("Dismiss")
 			.accessibilityHint("Keep this quality")
+		}
+		.padding(16)
+		.frame(maxWidth: 560)
+		.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+		.environment(\.colorScheme, .dark)
+	}
+}
+
+/// Loss keeps starting while another app uses AirDrop's peer-to-peer Wi-Fi.
+private struct PeerWiFiBanner: View {
+	let dismiss: () -> Void
+
+	var body: some View {
+		HStack(spacing: 14) {
+			Image(systemName: "wifi.exclamationmark")
+				.font(.title2)
+				.foregroundStyle(.orange)
+			VStack(alignment: .leading, spacing: 2) {
+				Text("Another app is interrupting your Wi-Fi").font(.headline)
+				Text("The stream stutters each time something on your Mac looks for nearby devices over AirDrop’s Wi-Fi. Apps that share files with phones often do this every few minutes. Quit them while you play, and turn AirDrop off in Control Centre.")
+					.font(.callout)
+					.foregroundStyle(.secondary)
+					.fixedSize(horizontal: false, vertical: true)
+			}
+			Button(action: dismiss) {
+				Image(systemName: "xmark")
+					.padding(6)
+					.contentShape(Rectangle())
+			}
+			.buttonStyle(.borderless)
+			.help("Dismiss")
+			.accessibilityLabel("Dismiss")
 		}
 		.padding(16)
 		.frame(maxWidth: 560)
@@ -413,11 +472,13 @@ struct VideoLayerView: NSViewRepresentable {
 	let layer: AVSampleBufferDisplayLayer
 	let stats: StreamStats
 	let upscaler: Upscaler
+	let keyboardMouse: KeyboardMouseInput?
 
 	func makeNSView(context: Context) -> NSView {
 		let view = LayerHostView()
 		view.stats = stats
 		view.upscaler = upscaler
+		view.keyboardMouse = keyboardMouse
 		view.wantsLayer = true
 		view.layer = CALayer()
 		view.layer?.backgroundColor = .black
@@ -432,7 +493,10 @@ struct VideoLayerView: NSViewRepresentable {
 	final class LayerHostView: NSView {
 		var stats: StreamStats?
 		var upscaler: Upscaler?
+		var keyboardMouse: KeyboardMouseInput?
 		private var displayLink: CADisplayLink?
+		private var keyObservers: [NSObjectProtocol] = []
+		private var spaceObserver: NSObjectProtocol?
 
 		// MetalFX scales frames to the view's size in real pixels.
 		override func setFrameSize(_ newSize: NSSize) {
@@ -450,16 +514,77 @@ struct VideoLayerView: NSViewRepresentable {
 
 		override var isOpaque: Bool { true }
 		override var acceptsFirstResponder: Bool { true }
-		// Swallow key events so typing doesn't beep; keys reach the console via GCKeyboard.
+		// Focus moving to another control in the window: its key-ups won't come here.
+		override func resignFirstResponder() -> Bool {
+			keyboardMouse?.releaseAll()
+			return super.resignFirstResponder()
+		}
+		// Keys go to the console while the stream has focus. Swallow the rest so typing doesn't
+		// beep, but leave Command shortcuts to the menus.
 		override func keyDown(with event: NSEvent) {
 			if event.modifierFlags.contains(.command) { super.keyDown(with: event); return }
+			_ = keyboardMouse?.key(event, down: true)
 		}
+		override func keyUp(with event: NSEvent) {
+			if keyboardMouse?.key(event, down: false) != true { super.keyUp(with: event) }
+		}
+		override func flagsChanged(with event: NSEvent) {
+			keyboardMouse?.flagsChanged(event)
+			super.flagsChanged(with: event)
+		}
+
+		// Clicking the stream captures the pointer for mouse look; after that the buttons are
+		// R2 (left), L2 (right) and R3 (middle). Movement is read by KeyboardMouseInput's monitor.
+		override func acceptsFirstMouse(for event: NSEvent?) -> Bool { false }
+		override func mouseDown(with event: NSEvent) {
+			window?.makeFirstResponder(self)
+			if keyboardMouse?.mouseButton(0, down: true, in: window) != true { super.mouseDown(with: event) }
+		}
+		override func mouseUp(with event: NSEvent) {
+			if keyboardMouse?.mouseButton(0, down: false, in: window) != true { super.mouseUp(with: event) }
+		}
+		override func rightMouseDown(with event: NSEvent) {
+			if keyboardMouse?.mouseButton(1, down: true, in: window) != true { super.rightMouseDown(with: event) }
+		}
+		override func rightMouseUp(with event: NSEvent) {
+			if keyboardMouse?.mouseButton(1, down: false, in: window) != true { super.rightMouseUp(with: event) }
+		}
+		override func otherMouseDown(with event: NSEvent) {
+			if keyboardMouse?.mouseButton(event.buttonNumber, down: true, in: window) != true { super.otherMouseDown(with: event) }
+		}
+		override func otherMouseUp(with event: NSEvent) {
+			if keyboardMouse?.mouseButton(event.buttonNumber, down: false, in: window) != true { super.otherMouseUp(with: event) }
+		}
+
 		override func viewDidMoveToWindow() {
 			super.viewDidMoveToWindow()
 			window?.makeFirstResponder(self)
 			displayLink?.invalidate()
 			displayLink = nil
-			guard window != nil else { return }
+			keyObservers.forEach(NotificationCenter.default.removeObserver)
+			keyObservers = []
+			if let spaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver) }
+			spaceObserver = nil
+			guard let window else {
+				keyboardMouse?.releaseAll()
+				return
+			}
+			// Whenever key-up and mouse-up events may go elsewhere, let go of everything and give the
+			// pointer back: switching apps or windows, a menu opening, going in or out of full screen,
+			// switching Space, and quitting.
+			let release: @Sendable (Notification) -> Void = { [weak self] _ in
+				MainActor.assumeIsolated { self?.keyboardMouse?.releaseAll() }
+			}
+			let nc = NotificationCenter.default
+			keyObservers = [
+				nc.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main, using: release),
+				nc.addObserver(forName: NSWindow.willEnterFullScreenNotification, object: window, queue: .main, using: release),
+				nc.addObserver(forName: NSWindow.willExitFullScreenNotification, object: window, queue: .main, using: release),
+				nc.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main, using: release),
+				nc.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main, using: release),
+			]
+			spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+				forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: release)
 			reportSize()
 			// Tracks the refresh cadence of whichever display the window is on, so we can
 			// tell how long each decoded frame waits for the next refresh.
@@ -591,11 +716,16 @@ private struct WindowConfigurator: NSViewRepresentable {
 					}
 				},
 			]
-			// Esc leaves full screen wherever focus is in the window, as in QuickTime. Esc isn't
-			// mapped to a console button, so the game never needs it.
+			// Esc lets go of a captured pointer. Otherwise it's Circle (back) while keyboard and mouse
+			// is on, or leaves full screen wherever focus is in the window, as in QuickTime.
 			if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
 			keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak w] event in
-				guard event.keyCode == 53, let w, event.window === w, w.styleMask.contains(.fullScreen) else { return event }
+				guard event.keyCode == 53, let w, event.window === w else { return event }
+				// While the pointer is captured for mouse look, Esc lets it go first.
+				if KeyboardMouseInput.active?.release() == true { return nil }
+				// With keyboard and mouse on, Esc is Circle (back) for the console.
+				if KeyboardMouseSettings.enabled, KeyboardMouseInput.active?.streaming == true { return event }
+				guard w.styleMask.contains(.fullScreen) else { return event }
 				StreamWindowState.allowFullScreen(w)
 				w.toggleFullScreen(nil)
 				return nil
@@ -672,5 +802,36 @@ private struct CursorHider: NSViewRepresentable {
 				NSCursor.setHiddenUntilMouseMoves(true)
 			}
 		}
+	}
+}
+
+/// Says how to get the pointer back while it's captured for mouse look. Starts as a clear banner,
+/// then shrinks to a small reminder that stays until the pointer is let go.
+private struct PointerCapturedBanner: View {
+	let full: Bool
+
+	var body: some View {
+		Group {
+			if full {
+				HStack(spacing: 12) {
+					Image(systemName: "computermouse").font(.title2)
+					VStack(alignment: .leading, spacing: 2) {
+						Text("The mouse controls the game").font(.headline)
+						Text("Press Esc to get your pointer back.").foregroundStyle(.secondary)
+					}
+				}
+				.padding(.horizontal, 18)
+				.padding(.vertical, 12)
+				.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+			} else {
+				Label("Esc to get your pointer back", systemImage: "computermouse")
+					.font(.caption)
+					.padding(.horizontal, 10)
+					.padding(.vertical, 5)
+					.background(.regularMaterial, in: Capsule())
+					.opacity(0.8)
+			}
+		}
+		.accessibilityElement(children: .combine)
 	}
 }

@@ -17,7 +17,9 @@ final class StreamSession {
 		case ended(error: String?)
 	}
 
-	private(set) var phase: Phase = .connecting
+	private(set) var phase: Phase = .connecting {
+		didSet { keyboardMouse?.streaming = phase == .streaming }
+	}
 	/// Still connecting (or waiting for the PIN).
 	var isStarting: Bool {
 		switch phase {
@@ -76,6 +78,14 @@ final class StreamSession {
 	private(set) var struggleReason: StruggleDetector.Reason = .late
 	/// Once `struggling` on Wi-Fi: AirDrop is on, which can cause it.
 	private(set) var airDropMayCause = false
+	/// Loss bursts keep starting while another app uses AirDrop's peer-to-peer Wi-Fi: the tip about it.
+	private(set) var peerWiFiCausing = false
+	/// The user closed that tip.
+	var peerWiFiDismissed = false
+	@ObservationIgnored private var awdl = AWDLCounter()
+	@ObservationIgnored private var peerWiFi = PeerWiFiDetector()
+	@ObservationIgnored private var peerLost = 0
+	@ObservationIgnored private var peerHidden: UInt32 = 0
 
 	/// Whether AirDrop is set to Contacts Only or Everyone. While it's on, the Wi-Fi radio keeps
 	/// leaving the home network for a moment, so frames arrive late or get lost. Apple doesn't
@@ -137,9 +147,16 @@ final class StreamSession {
 	@ObservationIgnored private nonisolated(unsafe) var handle: OpaquePointer?
 	@ObservationIgnored private let media: MediaSink
 	@ObservationIgnored private var input: ControllerInput?
+	/// The stream window's keyboard and mouse, merged into the controller state.
+	@ObservationIgnored private(set) var keyboardMouse: KeyboardMouseInput?
+	/// The pointer is captured for mouse look (Esc lets it go).
+	private(set) var pointerCaptured = false
 	@ObservationIgnored private var activity: NSObjectProtocol?
 	@ObservationIgnored private var box: Unmanaged<MediaSink>?
 	@ObservationIgnored private var statsTimer: Timer?
+	/// When the stream started playing, and when the decoder was last rebuilt for frames that never showed.
+	@ObservationIgnored private var streamingSince: CFTimeInterval = 0
+	@ObservationIgnored private var lastDecoderRebuild: CFTimeInterval = 0
 	@ObservationIgnored private var pinger: ConsolePinger?
 	/// Internet play: held while cw_session_psn_connect runs, so the session isn't freed under it.
 	@ObservationIgnored private let connecting = DispatchGroup()
@@ -306,6 +323,9 @@ final class StreamSession {
 		}
 		input.onMuteButton = { [weak self] in self?.toggleMicrophone() }
 		self.input = input
+		let keyboardMouse = KeyboardMouseInput { [weak input] in input?.setKeyboardMouse($0) }
+		keyboardMouse.onCaptureChange = { [weak self] in self?.pointerCaptured = $0 }
+		self.keyboardMouse = keyboardMouse
 		media.input = input
 		// Keep the system out of App Nap / timer coalescing while streaming.
 		activity = ProcessInfo.processInfo.beginActivity(
@@ -425,6 +445,7 @@ final class StreamSession {
 		keepCoreLog = false
 		Self.timing.notice("Streaming after \(self.elapsed, privacy: .public) s (\(self.internet != nil ? "internet" : self.isHome ? "home" : "direct", privacy: .public))")
 		phase = .streaming
+		streamingSince = CACurrentMediaTime()
 		hasStreamed = true
 		// Just after a network change (a reconnect, usually) the Wi-Fi is still settling: give it longer
 		// before judging the stream, so the banner and automatic quality aren't misled.
@@ -514,6 +535,15 @@ final class StreamSession {
 			reportLost()
 			return
 		}
+		// Video arriving but none reaching the screen: the decoder has stopped working (it can after a GPU
+		// reset). Build a new one from a fresh keyframe rather than leave the picture frozen.
+		let now = CACurrentMediaTime()
+		let unseen = statsCollector.secondsSinceLastShown ?? (now - streamingSince)
+		if silent < 1, unseen > 2, now - lastDecoderRebuild > 3 {
+			lastDecoderRebuild = now
+			Self.timing.notice("No frame shown for \(unseen, format: .fixed(precision: 1)) s while video arrives; rebuilding the decoder")
+			media.decoder.rebuild()
+		}
 		var snapshot = statsCollector.snapshot()
 		var net = CWNetworkStats()
 		cw_session_get_stats(handle, &net)
@@ -532,13 +562,14 @@ final class StreamSession {
 		}
 		stats = snapshot
 		detector.add(snapshot)
+		watchPeerWiFi(snapshot, net)
 		watchShield()
 		watchSharpness(snapshot)
 		logStats(snapshot)
 		// The banner follows how the stream is doing now; learning uses whether it ever struggled.
 		if detector.strugglingNow != struggling {
 			struggleReason = detector.reason
-			if detector.strugglingNow { airDropMayCause = link != .homeWired && Self.airDropOn }
+			if detector.strugglingNow { airDropMayCause = link != .homeWired && (Self.airDropOn || peerWiFi.linked > 0) }
 			struggling = detector.strugglingNow
 			Self.timing.notice("\(self.struggling ? "Struggling" : "No longer struggling", privacy: .public) after \(self.elapsed, privacy: .public) s\(self.struggling ? " (AirDrop \(self.airDropMayCause ? "on" : "off or wired"))" : "", privacy: .public)")
 		}
@@ -574,6 +605,19 @@ final class StreamSession {
 	}
 
 	/// Logs what the blip shield did since the last tick, with the PS5's target to see the effect.
+	/// On Wi-Fi: matches loss bursts against peer-to-peer Wi-Fi use (see `PeerWiFiDetector`).
+	private func watchPeerWiFi(_ s: StreamStats.Snapshot, _ net: CWNetworkStats) {
+		guard link != .homeWired else { return }
+		let used = awdl.used()
+		let lost = s.framesLost + s.decodeErrors
+		let loss = s.packetLoss > 0.02 || lost > peerLost || net.shield_hidden > peerHidden
+		peerLost = lost
+		peerHidden = net.shield_hidden
+		guard peerWiFi.add(time: CACurrentMediaTime() - startedAt, linkUsed: used, loss: loss) else { return }
+		Self.timing.notice("Loss started while peer-to-peer Wi-Fi (AirDrop's link) was in use, \(self.peerWiFi.linked, privacy: .public) time(s), after \(self.elapsed, privacy: .public) s")
+		if peerWiFi.suspected { peerWiFiCausing = true }
+	}
+
 	private func watchShield() {
 		guard shieldOn else { return }
 		let net = lastNet
@@ -645,9 +689,11 @@ final class StreamSession {
 		pinger?.stop()
 		pinger = nil
 		media.input = nil
+		keyboardMouse?.releaseAll()
+		keyboardMouse = nil
 		input?.stop()
 		input = nil
-		media.audio.stop()
+		media.audio.finish()
 		micOn = false
 		if let activity { ProcessInfo.processInfo.endActivity(activity) }
 		activity = nil
@@ -660,10 +706,13 @@ final class StreamSession {
 		if internet != nil { cw_session_psn_cancel(h) }
 		// cw_session_free joins libchiaki's thread; never do that on the main thread.
 		let bits = UInt(bitPattern: h)
+		let audio = media.audio
 		DispatchQueue.global(qos: .userInitiated).async { [connecting] in
 			connecting.wait()
 			cw_session_free(OpaquePointer(bitPattern: bits))
 			box?.release()
+			// libchiaki's threads are gone, so nothing can restart the engine now.
+			DispatchQueue.main.async { audio.stopPlayback() }
 		}
 	}
 }

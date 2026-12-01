@@ -3,8 +3,8 @@ import GameController
 import QuartzCore
 import os
 
-/// Maps the active game controller (DualSense, DualShock 4, Xbox, MFi…) and the keyboard
-/// onto the PS5 controller state.
+/// Maps the active game controller (DualSense, DualShock 4, Xbox, MFi…), merged with the
+/// keyboard and mouse, onto the PS5 controller state.
 ///
 /// Latency: there is no polling timer. Every GameController value-change callback runs on
 /// a dedicated user-interactive queue and sends the new state straight away. libchiaki
@@ -12,7 +12,8 @@ import os
 final class ControllerInput: @unchecked Sendable {
 	private let queue = DispatchQueue(label: "Couchwire.input", qos: .userInteractive)
 	private var state = cw_controller_idle()
-	private var keyboardButtons: UInt32 = 0
+	/// What the keyboard and mouse add. Only touched on `queue`.
+	private var keyboardMouse = KeyboardMouseOutput()
 	private var observers: [NSObjectProtocol] = []
 	private var controller: GCController?
 	private let send: (CWControllerState) -> Void
@@ -54,7 +55,7 @@ final class ControllerInput: @unchecked Sendable {
 				if ps { state.buttons |= UInt32(CW_BUTTON_PS) } else if controller?.extendedGamepad?.buttonHome?.isPressed != true {
 					state.buttons &= ~UInt32(CW_BUTTON_PS)
 				}
-				send(state)
+				emit()
 			}
 		}
 	}
@@ -78,13 +79,8 @@ final class ControllerInput: @unchecked Sendable {
 			guard let c = n.object as? GCController else { return }
 			self?.queue.async { self?.detach(c) }
 		})
-		observers.append(nc.addObserver(forName: .GCKeyboardDidConnect, object: nil, queue: nil) { [weak self] n in
-			guard let kb = n.object as? GCKeyboard else { return }
-			self?.queue.async { self?.attachKeyboard(kb) }
-		})
 		queue.async { [self] in
 			if let c = GCController.current ?? GCController.controllers().first { attach(c) }
-			if let kb = GCKeyboard.coalesced { attachKeyboard(kb) }
 		}
 	}
 
@@ -94,7 +90,6 @@ final class ControllerInput: @unchecked Sendable {
 		queue.sync {
 			controller?.extendedGamepad?.valueChangedHandler = nil
 			controller?.motion?.valueChangedHandler = nil
-			GCKeyboard.coalesced?.keyboardInput?.keyChangedHandler = nil
 			if let controller { claimSystemButtons(controller, false) }
 			feedback.detach()
 			controller = nil
@@ -139,7 +134,14 @@ final class ControllerInput: @unchecked Sendable {
 
 	private func attach(_ c: GCController) {
 		guard c !== controller, let pad = c.extendedGamepad else { return }
-		controller?.extendedGamepad?.valueChangedHandler = nil
+		// Let go of the previous controller fully. Which comes first, it stopping being current or this
+		// one becoming current, isn't defined; if this comes first, its detach finds nothing to do.
+		if let old = controller {
+			old.extendedGamepad?.valueChangedHandler = nil
+			old.motion?.valueChangedHandler = nil
+			old.motion?.sensorsActive = false
+			claimSystemButtons(old, false)
+		}
 		controller = c
 		c.handlerQueue = queue
 		log.info("Using controller: \(c.vendorName ?? "unknown")")
@@ -179,10 +181,8 @@ final class ControllerInput: @unchecked Sendable {
 		claimSystemButtons(c, false)
 		feedback.detach()
 		controller = nil
-		let idle = cw_controller_idle()
-		state = idle
-		state.buttons = keyboardButtons
-		send(state)
+		state = cw_controller_idle()
+		emit()
 	}
 
 	private func update(from pad: GCExtendedGamepad) {
@@ -224,8 +224,8 @@ final class ControllerInput: @unchecked Sendable {
 		}
 
 		if hidPS { b |= UInt32(CW_BUTTON_PS) }
-		state.buttons = b | keyboardButtons
-		send(state)
+		state.buttons = b
+		emit()
 		recordInputTiming(pad)
 	}
 
@@ -288,7 +288,7 @@ final class ControllerInput: @unchecked Sendable {
 			state.orient_z = Float(m.attitude.z)
 			state.orient_w = Float(m.attitude.w)
 		}
-		send(state)
+		emit()
 		if !feedback.countsReports { stats?.inputReport() }
 	}
 
@@ -296,29 +296,29 @@ final class ControllerInput: @unchecked Sendable {
 		Int16(clamping: Int((v * 32767).rounded()))
 	}
 
-	// MARK: - Keyboard fallback (for menus when no controller is connected)
+	// MARK: - Keyboard and mouse
 
-	private static let keyMap: [GCKeyCode: Int] = [
-		.returnOrEnter: CW_BUTTON_CROSS,
-		.deleteOrBackspace: CW_BUTTON_CIRCLE,
-		.upArrow: CW_BUTTON_DPAD_UP,
-		.downArrow: CW_BUTTON_DPAD_DOWN,
-		.leftArrow: CW_BUTTON_DPAD_LEFT,
-		.rightArrow: CW_BUTTON_DPAD_RIGHT,
-		.keyQ: CW_BUTTON_L1,
-		.keyE: CW_BUTTON_R1,
-		.keyO: CW_BUTTON_OPTIONS,
-		.keyP: CW_BUTTON_PS,
-		.keyT: CW_BUTTON_TOUCHPAD,
-	]
-
-	private func attachKeyboard(_ kb: GCKeyboard) {
-		kb.handlerQueue = queue
-		kb.keyboardInput?.keyChangedHandler = { [weak self] _, _, code, pressed in
-			guard let self, let flag = Self.keyMap[code] else { return }
-			if pressed { keyboardButtons |= UInt32(flag) } else { keyboardButtons &= ~UInt32(flag) }
-			state.buttons = (state.buttons & ~UInt32(0xFFFF)) | keyboardButtons
-			if let pad = controller?.extendedGamepad { update(from: pad) } else { send(state) }
+	/// New keyboard and mouse state from the stream window.
+	func setKeyboardMouse(_ km: KeyboardMouseOutput) {
+		queue.async { [self] in
+			keyboardMouse = km
+			emit()
 		}
+	}
+
+	private func emit() {
+		send(Self.merge(pad: state, keyboardMouse: keyboardMouse))
+	}
+
+	/// The controller with the keyboard and mouse on top: buttons and triggers combine, and a
+	/// stick the keyboard or mouse is tilting overrides the controller's.
+	static func merge(pad: CWControllerState, keyboardMouse km: KeyboardMouseOutput) -> CWControllerState {
+		var s = pad
+		s.buttons |= km.buttons
+		s.l2 = max(s.l2, km.l2)
+		s.r2 = max(s.r2, km.r2)
+		if km.leftX != 0 || km.leftY != 0 { s.left_x = km.leftX; s.left_y = km.leftY }
+		if km.rightX != 0 || km.rightY != 0 { s.right_x = km.rightX; s.right_y = km.rightY }
+		return s
 	}
 }

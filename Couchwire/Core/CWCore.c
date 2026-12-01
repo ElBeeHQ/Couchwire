@@ -313,7 +313,8 @@ struct CWSession {
 	ChiakiOpusDecoder opus;
 	/// Microphone: 48 kHz stereo 16-bit PCM in, 480-frame Opus packets out to the console.
 	ChiakiOpusEncoder mic;
-	bool mic_connected;
+	/// Set on the main thread once libchiaki has connected the microphone; read on the audio tap's thread.
+	atomic_bool mic_connected;
 	CWSessionCallbacks cb;
 	char *host;
 	bool started;
@@ -324,8 +325,11 @@ struct CWSession {
 	unsigned int psn_reask_ms;
 	/// cw_session_psn_cancel was called: a cancel is ours to report, not a re-ask's.
 	atomic_bool psn_canceled;
-	/// While psn_ask_console re-asks the console (see there).
-	struct PSNReask *_Atomic psn_reask;
+	/// While psn_ask_console re-asks the console (see there), and whether the console's answer has
+	/// started to arrive. Kept here, not with the rest of the re-ask state on psn_ask_console's stack,
+	/// so the log callback never touches memory that may have gone.
+	atomic_bool psn_reasking;
+	atomic_bool psn_answering;
 	/// The console's Vibration Intensity setting as a gain for rumble and haptics (0 = off).
 	_Atomic float feedback_gain;
 	/// The console's Trigger Effect Intensity setting is Off.
@@ -617,7 +621,6 @@ typedef struct PSNReask {
 	CWSession *s;
 	pthread_mutex_t mutex;
 	bool waiting;          // the request is out and libchiaki is waiting for the console
-	bool answering;        // the console has started to answer: let libchiaki finish
 	uint64_t asked_ms;     // when the current request went out
 	bool fired;            // the watchdog canceled the current request
 	uint64_t fired_ms;
@@ -635,7 +638,8 @@ static void *psn_reask_thread_func(void *user)
 		usleep(100 * 1000);
 		pthread_mutex_lock(&r->mutex);
 		// Under the mutex, so it can't land after psn_ask_console has stopped waiting.
-		if(r->waiting && !r->answering && now_ms() - r->asked_ms >= r->interval_ms)
+		// The console has started to answer (psn_answering): let libchiaki finish.
+		if(r->waiting && !atomic_load(&r->s->psn_answering) && now_ms() - r->asked_ms >= r->interval_ms)
 		{
 			r->fired = true;
 			r->fired_ms = now_ms();
@@ -665,7 +669,8 @@ static ChiakiErrorCode psn_ask_console(CWSession *s)
 	// answer seen) and the PSN session is given up: it's half-way through the console joining.
 	// libchiaki's threads read the mask while this runs, so it's changed atomically.
 	uint32_t level_mask = __atomic_fetch_or(&s->log.level_mask, CHIAKI_LOG_VERBOSE, __ATOMIC_RELAXED);
-	atomic_store(&s->psn_reask, &r);
+	atomic_store(&s->psn_answering, false);
+	atomic_store(&s->psn_reasking, true);
 	pthread_t thread;
 	bool watching = pthread_create(&thread, NULL, psn_reask_thread_func, &r) == 0;
 	uint64_t deadline = now_ms() + 60000;
@@ -681,7 +686,7 @@ static ChiakiErrorCode psn_ask_console(CWSession *s)
 		pthread_mutex_lock(&r.mutex);
 		r.waiting = false;
 		bool fired = r.fired;
-		bool answering = r.answering;
+		bool answering = atomic_load(&s->psn_answering);
 		uint64_t lag_ms = fired ? now_ms() - r.fired_ms : 0;
 		pthread_mutex_unlock(&r.mutex);
 		if(err == CHIAKI_ERR_SUCCESS)
@@ -726,7 +731,7 @@ static ChiakiErrorCode psn_ask_console(CWSession *s)
 	atomic_store(&r.stop, true);
 	if(watching)
 		pthread_join(thread, NULL);
-	atomic_store(&s->psn_reask, NULL);
+	atomic_store(&s->psn_reasking, false);
 	__atomic_store_n(&s->log.level_mask, level_mask, __ATOMIC_RELAXED);
 	pthread_mutex_destroy(&r.mutex);
 	return err;
@@ -847,14 +852,15 @@ int cw_session_set_controller(CWSession *s, const CWControllerState *in)
 
 int cw_session_mic_set_muted(CWSession *s, bool muted)
 {
-	if(!s->mic_connected)
+	if(!atomic_load_explicit(&s->mic_connected, memory_order_acquire))
 	{
 		if(muted)
 			return 0;
 		ChiakiErrorCode err = chiaki_session_connect_microphone(&s->session);
 		if(err != CHIAKI_ERR_SUCCESS)
 			return (int)err;
-		s->mic_connected = true;
+		// Release: the tap thread sees the connected microphone before it sees the flag.
+		atomic_store_explicit(&s->mic_connected, true, memory_order_release);
 	}
 	// libchiaki's flag is inverted: it takes the *current* state, so true sends unmute
 	// (see ctrl_message_toggle_microphone).
@@ -863,7 +869,7 @@ int cw_session_mic_set_muted(CWSession *s, bool muted)
 
 void cw_session_mic_frame(CWSession *s, int16_t *pcm)
 {
-	if(s->mic_connected)
+	if(atomic_load_explicit(&s->mic_connected, memory_order_acquire))
 		chiaki_opus_encoder_frame(pcm, &s->mic);
 }
 
@@ -1015,13 +1021,10 @@ static void session_log_forward(ChiakiLogLevel level, const char *msg, void *use
 	CWSession *s = user;
 	if(level == CHIAKI_LOG_VERBOSE)
 	{
-		struct PSNReask *r = atomic_load(&s->psn_reask);
 		static const char answer[] = "wait_for_notification: Found notification";
-		if(r && strncmp(msg, answer, sizeof(answer) - 1) == 0)
+		if(atomic_load(&s->psn_reasking) && strncmp(msg, answer, sizeof(answer) - 1) == 0)
 		{
-			pthread_mutex_lock(&r->mutex);
-			r->answering = true;
-			pthread_mutex_unlock(&r->mutex);
+			atomic_store(&s->psn_answering, true);
 			return;
 		}
 		static const char prefix[] = "StreamConnection received connection quality: target_bitrate=";

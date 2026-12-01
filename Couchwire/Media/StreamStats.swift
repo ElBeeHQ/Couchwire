@@ -126,14 +126,33 @@ final class StreamStats: @unchecked Sendable {
 		return locked { lastArrival > 0 ? now - lastArrival : 0 }
 	}
 
-	/// The latest frame is due on screen at `at` (host time).
+	/// How long since a frame last went to the screen, or nil before the first one.
+	var secondsSinceLastShown: Double? {
+		let now = CACurrentMediaTime()
+		return locked { lastShown > 0 ? now - lastShown : nil }
+	}
+
+	/// The latest frame is due on screen at `at` (host time): after any smoothing hold and upscaling.
+	/// How long it then waits for the display's next refresh is measured from here, so the wait
+	/// isn't counted twice with the hold and upscaling, nor missed when they push it past a refresh.
 	func frameShown(at: CFTimeInterval) {
 		locked {
 			defer { lastShown = at }
-			guard lastShown > 0, !history.isEmpty else { return }
+			var waitMs: Double?
+			if vsyncDuration > 0 {
+				let elapsed = at - vsyncTimestamp
+				let periods = max(0, ceil(elapsed / vsyncDuration))
+				let nextVsync = vsyncTimestamp + periods * vsyncDuration
+				let wait = max(0, (nextVsync - at) * 1000)
+				window.waitSum += wait
+				window.waitCount += 1
+				waitMs = wait
+			}
+			guard !history.isEmpty else { return }
 			let latest = history.count < Self.historyLength ? history.count - 1
 				: (historyHead + Self.historyLength - 1) % Self.historyLength
-			history[latest].shownIntervalMs = (at - lastShown) * 1000
+			if let waitMs { history[latest].displayWaitMs = waitMs }
+			if lastShown > 0 { history[latest].shownIntervalMs = (at - lastShown) * 1000 }
 		}
 	}
 
@@ -168,24 +187,15 @@ final class StreamStats: @unchecked Sendable {
 		}
 	}
 
-	/// Called when VideoToolbox hands back a decoded frame. Returns nothing; also estimates
-	/// how long the frame will wait for the next display refresh.
+	/// Called when VideoToolbox hands back a decoded frame. The wait for the display's next refresh
+	/// is filled in when the frame is handed to the display (`frameShown`).
 	func frameDecoded(submittedAt: CFTimeInterval, decodedAt: CFTimeInterval) {
 		locked {
 			let decodeMs = (decodedAt - submittedAt) * 1000
 			window.frames += 1
 			window.decodeSum += decodeMs
 			window.decodeMax = max(window.decodeMax, decodeMs)
-			var waitMs = 0.0
-			if vsyncDuration > 0 {
-				let elapsed = decodedAt - vsyncTimestamp
-				let periods = max(0, ceil(elapsed / vsyncDuration))
-				let nextVsync = vsyncTimestamp + periods * vsyncDuration
-				waitMs = (nextVsync - decodedAt) * 1000
-				window.waitSum += waitMs
-				window.waitCount += 1
-			}
-			let sample = FrameSample(intervalMs: lastInterval, decodeMs: decodeMs, displayWaitMs: waitMs)
+			let sample = FrameSample(intervalMs: lastInterval, decodeMs: decodeMs, displayWaitMs: 0)
 			if history.count < Self.historyLength {
 				history.append(sample)
 			} else {

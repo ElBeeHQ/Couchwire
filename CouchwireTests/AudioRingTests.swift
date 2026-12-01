@@ -36,8 +36,9 @@ final class PCMRingBufferTests: XCTestCase {
 	}
 
 	func testWaitsForTheReserveThenDeinterleaves() {
-		let ring = ring()
-		write(ring, frames: 1..<11) // 10 frames: under the 20-frame reserve
+		// A 50-frame reserve, so the 100 frames written stay under the point where it catches up (120).
+		let ring = ring(min: 0.05)
+		write(ring, frames: 1..<11) // 10 frames: under the reserve
 		let out = Output(frames: 5)
 		ring.read(into: out.list, frames: 5)
 		XCTAssertEqual(out.channel(0), [0, 0, 0, 0, 0], "silent until the reserve is full")
@@ -81,6 +82,22 @@ final class PCMRingBufferTests: XCTestCase {
 		ring.read(into: out.list, frames: 1)
 		XCTAssertEqual(ring.status(sampleRate: 1000).bufferedMs, 0, "stale sound is discarded")
 		XCTAssertEqual(out.channel(0), [0])
+	}
+
+	func testCatchesUpSmoothlyWhenWellOverTheReserve() {
+		// A 20-frame reserve with 200 frames waiting: over target × 2 + step (60), but not far enough
+		// behind (220) to skip ahead. A slow ramp stands in for a steady tone.
+		let ring = ring(min: 0.02, max: 0.1)
+		write(ring, frames: 0..<200)
+		let out = Output(frames: 120)
+		ring.read(into: out.list, frames: 120)
+		let left = out.channel(0).map { $0 * 32768 }
+		// After the fade-in, each frame is 1.02 frames on from the last: blended, never a jump of 2.
+		for i in 65..<120 {
+			XCTAssertEqual(left[i] - left[i - 1], 1.02, accuracy: 0.01, "frame \(i)")
+		}
+		// 120 frames played took about 122 from the backlog.
+		XCTAssertLessThan(ring.status(sampleRate: 1000).bufferedMs, 80, "the backlog is worked off faster than it plays")
 	}
 
 	/// The writer and the real-time reader on two threads: every sample read is newer than the last.

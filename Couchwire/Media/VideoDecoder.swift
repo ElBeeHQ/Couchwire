@@ -23,6 +23,9 @@ final class VideoDecoder: @unchecked Sendable {
 	private var session: VTDecompressionSession?
 	private var parameterSets: [UInt8: Data] = [:] // keyed by NAL type
 	private var waitingForKeyframe = true
+	/// Set from the main thread when frames arrive but none reach the screen; the receive thread
+	/// then drops the session and builds a new one from the next keyframe.
+	private let rebuildRequested = OSAllocatedUnfairLock(initialState: false)
 	private let log = Logger(subsystem: "Couchwire", category: "Video")
 	/// Whether the first frame after a format change has been checked for HDR, for the log.
 	/// Cleared on the receive thread, read on VideoToolbox's.
@@ -43,6 +46,10 @@ final class VideoDecoder: @unchecked Sendable {
 		var lastPTS = CMTime.negativeInfinity
 		/// Whether the last frame handed to the display layer was an upscaled one.
 		var lastScaled = false
+		/// The format description of the last plain and the last upscaled frame, reused while frames
+		/// keep matching it rather than made for every frame.
+		var plainFormat: CMVideoFormatDescription?
+		var scaledFormat: CMVideoFormatDescription?
 		var dropped = 0
 	}
 	private let presentationLock = NSLock()
@@ -89,6 +96,11 @@ final class VideoDecoder: @unchecked Sendable {
 			return recover()
 		}
 
+		if rebuildRequested.withLock({ requested in defer { requested = false }; return requested }) {
+			log.error("Frames arrive but none are shown; building a new decoder session")
+			dropSession(wait: true)
+		}
+
 		// Parameter sets are copied out (they're tiny and kept); frame NAL units are copied once,
 		// straight into the sample's block buffer.
 		var frameNALs: [Range<Int>] = []
@@ -114,7 +126,9 @@ final class VideoDecoder: @unchecked Sendable {
 			}
 		}
 
-		if sawParameterSet || formatDescription == nil {
+		// Also when there's no session (it died, or couldn't be made): the parameter sets are kept, so a
+		// keyframe that repeats them still builds a new one.
+		if sawParameterSet || formatDescription == nil || (session == nil && isKeyframe) {
 			if let desc = makeFormatDescription() {
 				let changed = formatDescription.map { !CMFormatDescriptionEqual($0, otherFormatDescription: desc) } ?? true
 				formatDescription = desc
@@ -140,7 +154,7 @@ final class VideoDecoder: @unchecked Sendable {
 		if status != noErr {
 			log.error("DecodeFrame failed: \(status)")
 			stats.decodeFailed()
-			if status == kVTInvalidSessionErr { self.session = nil }
+			if status == kVTInvalidSessionErr { dropSession(wait: false) }
 			return recover()
 		}
 		return true
@@ -198,14 +212,22 @@ final class VideoDecoder: @unchecked Sendable {
 	/// (Internal for tests.) Hands frame `number` to the display layer, due at host time `at` (`pts` on the layer's clock),
 	/// unless a newer frame has already gone out.
 	func present(_ number: UInt64, _ imageBuffer: CVImageBuffer, at: CFTimeInterval, pts: CMTime, scaled: Bool) {
-		var format: CMVideoFormatDescription?
-		guard CMVideoFormatDescriptionCreateForImageBuffer(
-			allocator: kCFAllocatorDefault, imageBuffer: imageBuffer, formatDescriptionOut: &format) == noErr,
-			let format else { return }
 		withPresentation { p in
 			guard number > p.shown else {
 				p.dropped += 1
 				return
+			}
+			let cached = scaled ? p.scaledFormat : p.plainFormat
+			let format: CMVideoFormatDescription
+			if let cached, CMVideoFormatDescriptionMatchesImageBuffer(cached, imageBuffer: imageBuffer) {
+				format = cached
+			} else {
+				var made: CMVideoFormatDescription?
+				guard CMVideoFormatDescriptionCreateForImageBuffer(
+					allocator: kCFAllocatorDefault, imageBuffer: imageBuffer, formatDescriptionOut: &made) == noErr,
+					let made else { return }
+				format = made
+				if scaled { p.scaledFormat = made } else { p.plainFormat = made }
 			}
 			p.shown = number
 			// The layer's clock only goes forwards.
@@ -223,7 +245,25 @@ final class VideoDecoder: @unchecked Sendable {
 		}
 	}
 
+	/// Builds a new decoder session from the next keyframe, for when frames arrive but none reach
+	/// the screen. Any thread.
+	func rebuild() {
+		rebuildRequested.withLock { $0 = true }
+		requestKeyframe?()
+	}
+
 	// MARK: - Private
+
+	/// Ends the session; the next keyframe makes a new one. Receive thread only. A session that has
+	/// stopped working isn't waited for.
+	private func dropSession(wait: Bool) {
+		if let session {
+			if wait { VTDecompressionSessionWaitForAsynchronousFrames(session) }
+			VTDecompressionSessionInvalidate(session)
+		}
+		session = nil
+		waitingForKeyframe = true
+	}
 
 	private func recover() -> Bool {
 		waitingForKeyframe = true

@@ -13,6 +13,8 @@ struct ConsoleBrowserView: View {
 		@Bindable var model = model
 		ScrollView {
 			VStack(alignment: .leading, spacing: 24) {
+				if model.localNetworkBlocked { LocalNetworkBanner() }
+
 				if !model.registered.isEmpty {
 					section("My Consoles") {
 						ForEach(model.registered) { console in
@@ -253,5 +255,25 @@ private struct BadgeLabelStyle: LabelStyle {
 			configuration.icon.font(.system(size: 7)).foregroundStyle(color)
 			configuration.title
 		}
+	}
+}
+
+/// Shown while macOS is blocking Couchwire from the local network.
+private struct LocalNetworkBanner: View {
+	@Environment(\.openURL) private var openURL
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: 8) {
+			Label("Couchwire can’t reach your network", systemImage: "wifi.exclamationmark")
+				.font(.headline)
+			Text("macOS is blocking Couchwire from your local network, so it can’t find or connect to your PS5. This can happen after the Mac changes network or you switch to another Mac account and back. To fix it, switch Couchwire off, then on again in Local Network settings.")
+				.fixedSize(horizontal: false, vertical: true)
+			Button("Open Local Network Settings") {
+				openURL(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")!)
+			}
+		}
+		.padding(14)
+		.frame(maxWidth: .infinity, alignment: .leading)
+		.background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
 	}
 }

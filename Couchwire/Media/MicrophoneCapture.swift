@@ -1,4 +1,5 @@
 import AVFoundation
+import QuartzCore
 import os
 
 /// Turns the Mac's microphone into the 48 kHz stereo 16-bit frames libchiaki's Opus encoder
@@ -20,6 +21,10 @@ final class MicrophoneCapture: @unchecked Sendable {
 	/// Mono samples waiting to fill the next 480-sample frame. Only touched on the tap thread.
 	private var pending: [Float] = []
 	private var frame = [Int16](repeating: 0, count: frameSamples * 2)
+	private var configObserver: NSObjectProtocol?
+	private var rebuild: DispatchWorkItem?
+	/// Recent rebuilds, so a device that keeps changing can't keep the mic restarting.
+	private var rebuilds: [CFTimeInterval] = []
 
 	/// While true, frames are captured but dropped. Muting sets this straight away and only
 	/// releases the input later, because starting or stopping voice processing makes macOS
@@ -47,6 +52,22 @@ final class MicrophoneCapture: @unchecked Sendable {
 	}
 
 	var isRunning: Bool { engine != nil }
+
+	/// Whether the Mac's sound input is a Bluetooth device, such as AirPods.
+	static var inputIsBluetooth: Bool {
+		var device = AudioDeviceID(0)
+		var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+		var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+												 mScope: kAudioObjectPropertyScopeGlobal,
+												 mElement: kAudioObjectPropertyElementMain)
+		guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr,
+			  device != 0 else { return false }
+		var transport: UInt32 = 0
+		size = UInt32(MemoryLayout<UInt32>.size)
+		address.mSelector = kAudioDevicePropertyTransportType
+		guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &transport) == noErr else { return false }
+		return transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
+	}
 
 	/// Starts capturing. Returns false if the input can't be used.
 	func start() -> Bool {
@@ -85,18 +106,55 @@ final class MicrophoneCapture: @unchecked Sendable {
 			return false
 		}
 		self.engine = engine
+		// A new input or output device (AirPods connecting, say) stops the engine. Its input format
+		// may have changed too, so it's rebuilt from scratch rather than restarted.
+		configObserver = NotificationCenter.default.addObserver(
+			forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+		) { [weak self] _ in self?.scheduleRebuild() }
 		log.info("Microphone on: \(format.channelCount) ch @ \(format.sampleRate) Hz, voice processing")
 		return true
 	}
 
-	/// Stops capturing and releases the input.
+	/// Stops capturing and releases the input. Main thread.
 	func stop() {
+		if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+		configObserver = nil
+		rebuild?.cancel()
+		rebuild = nil
 		guard let engine else { return }
 		engine.stop()
 		engine.inputNode.removeTap(onBus: 0)
 		self.engine = nil
 		converter = nil
 		log.info("Microphone off")
+	}
+
+	/// Several changes often come in a row while a device switches over: wait for them to settle.
+	private func scheduleRebuild() {
+		rebuild?.cancel()
+		let work = DispatchWorkItem { [weak self] in self?.rebuildAfterDeviceChange() }
+		rebuild = work
+		DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+	}
+
+	/// Main thread. A new engine, set up as in `start` (voice processing first, then the input's
+	/// format), keeping whether it's muted.
+	private func rebuildAfterDeviceChange() {
+		guard let engine, !engine.isRunning else { return }
+		let now = CACurrentMediaTime()
+		rebuilds.removeAll { now - $0 > 10 }
+		guard rebuilds.count < 3 else {
+			log.error("Microphone input keeps changing; leaving it off")
+			stop()
+			return
+		}
+		rebuilds.append(now)
+		stop()
+		if start() {
+			log.notice("Microphone restarted after the audio device changed")
+		} else {
+			log.error("Microphone couldn't restart after the audio device changed")
+		}
 	}
 
 	private func process(_ buffer: AVAudioPCMBuffer) {
