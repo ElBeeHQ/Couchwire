@@ -91,24 +91,47 @@ let cLog: CWLogCallback = { level, msg, _ in logFromCore(level, msg) }
 final class DiscoveryService: @unchecked Sendable {
 	private var handle: OpaquePointer?
 	private let onUpdate: @MainActor ([DiscoveredConsole]) -> Void
+	/// Ties each run's results to that run, so a list from a stopped run that arrives late is ignored.
+	private final class Run: @unchecked Sendable {
+		weak var service: DiscoveryService?
+		init(_ service: DiscoveryService) { self.service = service }
+	}
+	private var run: Run?
 
 	init(onUpdate: @escaping @MainActor ([DiscoveredConsole]) -> Void) {
 		self.onUpdate = onUpdate
 	}
 
+	var isRunning: Bool { handle != nil }
+
+	/// Main thread. The interfaces to ask on are read now, so it's started again after a network change.
 	func start() {
 		guard handle == nil else { return }
-		let ctx = Unmanaged.passUnretained(self).toOpaque()
+		let run = Run(self)
+		let ctx = Unmanaged.passRetained(run).toOpaque()
 		handle = cw_discovery_start({ hosts, count, user in
-			let me = Unmanaged<DiscoveryService>.fromOpaque(user!).takeUnretainedValue()
+			let run = Unmanaged<Run>.fromOpaque(user!).takeUnretainedValue()
 			let list = (0..<count).map { DiscoveredConsole(hosts![$0]) }
-			Task { @MainActor in me.onUpdate(list) }
+			Task { @MainActor in
+				guard let me = run.service, me.run === run else { return }
+				me.onUpdate(list)
+			}
 		}, cLog, ctx)
+		if handle == nil {
+			Unmanaged.passUnretained(run).release()
+		} else {
+			self.run = run
+		}
 	}
 
+	/// Main thread.
 	func stop() {
+		guard let handle else { return }
+		// Joins the discovery thread, so no more callbacks use the run after this.
 		cw_discovery_stop(handle)
-		handle = nil
+		self.handle = nil
+		if let run { Unmanaged.passUnretained(run).release() }
+		run = nil
 	}
 
 	deinit { stop() }

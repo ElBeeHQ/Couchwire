@@ -175,13 +175,18 @@ final class PathWatcher: @unchecked Sendable {
 			// gateways too: they change with the network.
 			let sig = "\(p.status) \(p.availableInterfaces.map(\.name)) \(p.gateways.map(\.debugDescription))"
 			lock.lock()
-			if _path != nil, sig != signature { changedAt = CACurrentMediaTime() }
+			let changed = _path != nil && sig != signature
+			if changed { changedAt = CACurrentMediaTime() }
 			_path = p
 			signature = sig
 			lock.unlock()
+			if changed { NotificationCenter.default.post(name: Self.didChange, object: self) }
 		}
 		monitor.start(queue: DispatchQueue(label: "Couchwire.path"))
 	}
+
+	/// Posted (on the watcher's queue) when the Mac moves to a different network, or loses or regains one.
+	static let didChange = Notification.Name("CouchwirePathDidChange")
 
 	/// Start watching early, so the first session already knows the path.
 	static func start() { _ = shared }
