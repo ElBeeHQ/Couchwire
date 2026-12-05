@@ -191,20 +191,31 @@ final class VideoDecoder: @unchecked Sendable {
 			return p.decoded
 		}
 		// Off means off: no closure, no GPU work, just the one check.
-		if let upscaler, upscaler.enabled, upscaler.upscale(imageBuffer, done: { [weak self] scaled, readyAt in
-			guard let self else { return }
-			// The GPU failed on it: show the frame as decoded rather than nothing.
-			guard let scaled else {
-				self.present(number, imageBuffer, at: max(at, readyAt), pts: showAt, scaled: false)
+		if let upscaler, upscaler.enabled {
+			let outcome = upscaler.submit(imageBuffer, done: { [weak self] scaled, readyAt in
+				guard let self else { return }
+				// The GPU failed on it: show the frame as decoded rather than nothing.
+				guard let scaled else {
+					self.present(number, imageBuffer, at: max(at, readyAt), pts: showAt, scaled: false)
+					return
+				}
+				// Not before the GPU has finished with it. Only the wait past when it was due counts as
+				// added delay; smoothing's own hold already covers the rest.
+				let shownAt = max(at, readyAt)
+				self.stats.frameUpscaled(ms: (shownAt - at) * 1000)
+				self.present(number, scaled, at: shownAt, pts: self.pacer != nil ? CMTime(seconds: shownAt, preferredTimescale: 1_000_000_000) : pts, scaled: true)
+			})
+			switch outcome {
+			case .scaling:
 				return
+			case .busy:
+				// Frames came in a rush (after a Wi-Fi stall, say). Skip this one and keep the last
+				// upscaled frame up, rather than mix in one the display layer converts itself.
+				withPresentation { $0.dropped += 1 }
+				return
+			case .plain:
+				break
 			}
-			// Not before the GPU has finished with it. Only the wait past when it was due counts as
-			// added delay; smoothing's own hold already covers the rest.
-			let shownAt = max(at, readyAt)
-			self.stats.frameUpscaled(ms: (shownAt - at) * 1000)
-			self.present(number, scaled, at: shownAt, pts: self.pacer != nil ? CMTime(seconds: shownAt, preferredTimescale: 1_000_000_000) : pts, scaled: true)
-		}) {
-			return
 		}
 		present(number, imageBuffer, at: at, pts: showAt, scaled: false)
 	}

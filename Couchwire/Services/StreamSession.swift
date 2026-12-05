@@ -669,7 +669,7 @@ final class StreamSession {
 		} else if upscaler.output.isEmpty {
 			upscaleNote = upscaler.preparing ? "on, getting ready" : "on, window not bigger"
 		} else {
-			upscaleNote = "MetalFX to \(upscaler.output)\(upscaler.direct ? "" : " with a copy") (GPU \(String(format: "%.1f", upscaler.gpuMs)) ms)"
+			upscaleNote = "MetalFX to \(upscaler.output)\(upscaler.direct ? "" : " with a copy") (GPU \(String(format: "%.1f", upscaler.gpuMs)) ms, \(upscaler.busySkips) skipped while busy)"
 		}
 		Self.timing.notice("Stats \(line, privacy: .public), smoothing \(smoothingNote, privacy: .public), upscale \(upscaleNote, privacy: .public)\(shieldNote, privacy: .public)")
 	}
