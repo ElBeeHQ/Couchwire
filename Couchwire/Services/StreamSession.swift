@@ -247,7 +247,14 @@ final class StreamSession {
 		self.box = box
 		var callbacks = CWSessionCallbacks()
 		callbacks.user = box.toOpaque()
-		callbacks.log = { level, msg, _ in logFromCore(level, msg) }
+		callbacks.log = { level, msg, user in
+			logFromCore(level, msg)
+			guard level == Int32(CW_LOG_ERROR.rawValue), let msg, let user else { return }
+			let sink = Unmanaged<MediaSink>.fromOpaque(user).takeUnretainedValue()
+			if sink.stalledStart.note(String(cString: msg)) {
+				Task { @MainActor in sink.owner?.consoleDidNotStartStream() }
+			}
+		}
 		callbacks.video = { buf, size, framesLost, _, user in
 			let sink = Unmanaged<MediaSink>.fromOpaque(user!).takeUnretainedValue()
 			sink.stats.frameArrived(bytes: size, framesLost: framesLost)
@@ -498,9 +505,26 @@ final class StreamSession {
 	/// Video arrived at some point, so the console now holds a stream for this Mac.
 	private(set) var hasStreamed = false
 
+	/// The console took the request but didn't start the stream (see `StalledStartWatch`). Waiting on only
+	/// ends in "Unknown Error in Stream Connection" about 35 s later, and pressing Play again meanwhile is
+	/// refused as "already in use": stop now, which also lets the console go, and say what helps.
+	private func consoleDidNotStartStream() {
+		guard phase == .connecting else { return }
+		keepCoreLog = false
+		Self.timing.notice("Console didn’t start the stream after \(self.elapsed, privacy: .public) s: no session id, stream port refused")
+		phase = .ended(error: Self.stalledStartMessage(console.nickname, ps5: console.isPS5))
+		teardown()
+	}
+
+	static func stalledStartMessage(_ name: String, ps5: Bool) -> String {
+		"\(name) answered but didn’t start the stream, so its Remote Play is probably stuck. Check the TV for a message on the console, or restart it (hold the PS button, then Power › Restart \(ps5 ? "PS5" : "PS4")), then press Play again."
+	}
+
 	private func didQuit(reason: Int32, error: String?) {
 		keepCoreLog = false
 		Self.timing.notice("Quit with reason \(reason, privacy: .public) after \(self.elapsed, privacy: .public) s: \(error ?? "no error", privacy: .public)")
+		// Already ended here (closed, or stopped early with its own message): keep what's shown.
+		if case .ended = phase { return }
 		// The connection broke just after the Mac changed network: reconnect rather than show an error.
 		if phase == .streaming, error != nil, PathWatcher.shared.secondsSinceChange < 30, onConnectionLost != nil, !lostReported {
 			reportLost()
@@ -741,6 +765,7 @@ final class MediaSink: @unchecked Sendable {
 	var audioChannels = 2
 	var requestKeyframe: () -> Void = {}
 	weak var owner: StreamSession?
+	let stalledStart = StalledStartWatch()
 
 	/// Read from libchiaki threads, written on the main thread: guard the reference.
 	private var _input: ControllerInput?
@@ -755,5 +780,34 @@ final class MediaSink: @unchecked Sendable {
 	init(decoder: VideoDecoder, stats: StreamStats) {
 		self.decoder = decoder
 		self.stats = stats
+	}
+}
+
+/// Spots a console that took the session request but never started the stream: it sent no session id
+/// (chiaki then carries on with a stand-in one, which some consoles stream fine with) and then refused the
+/// stream's UDP port, so nothing there is listening. Its Remote Play stays stuck like this until the console
+/// is restarted. Fed chiaki's error lines from its threads.
+final class StalledStartWatch: @unchecked Sendable {
+	private let lock = NSLock()
+	private var noSessionID = false
+	private var refused = false
+	private var fired = false
+
+	/// True once: on the line that completes the pattern.
+	func note(_ line: String) -> Bool {
+		lock.lock(); defer { lock.unlock() }
+		guard !fired else { return false }
+		switch line {
+		case "Ctrl did not receive session id":
+			noSessionID = true
+		case "Takion recv failed: Connection refused":
+			refused = noSessionID
+		case "Takion failed to receive init ack" where refused:
+			fired = true
+			return true
+		default:
+			break
+		}
+		return false
 	}
 }

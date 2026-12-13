@@ -355,3 +355,44 @@ final class AirDropTests: XCTestCase {
 		XCTAssertEqual(feed(&d, from: 101, to: 200, losses: [150], jitter: 9), [])
 	}
 }
+
+/// Spotting a console that took the request but never started the stream (seen 13 Dec 2026: 45 s of
+/// waiting, then "Unknown Error in Stream Connection", until the PS5 was restarted).
+final class StalledStartTests: XCTestCase {
+	/// The lines chiaki logged for it, in order.
+	private let stalled = [
+		"Ctrl did not receive session id",
+		"Takion recv failed: Connection refused",
+		"Takion hasn't received init ack yet, retrying init [attempt 2] ...",
+		"Takion recv failed: Connection refused",
+		"Takion failed to receive init ack",
+		"Senkusha connect timeout",
+		"Takion recv failed: Connection refused",
+		"Takion failed to receive init ack",
+	]
+
+	func testFiresOnceWhenTheStreamPortIsRefusedAfterNoSessionID() {
+		let watch = StalledStartWatch()
+		XCTAssertEqual(stalled.map(watch.note), [false, false, false, false, true, false, false, false])
+	}
+
+	func testNoSessionIDAloneIsFine() {
+		// Some consoles never send one and stream fine with chiaki's stand-in.
+		let watch = StalledStartWatch()
+		XCTAssertFalse(watch.note("Ctrl did not receive session id"))
+		XCTAssertFalse(watch.note("Takion failed to receive init ack"), "lost on the way, not refused")
+	}
+
+	func testRefusalWithASessionIDIsLeftToChiaki() {
+		let watch = StalledStartWatch()
+		XCTAssertFalse(watch.note("Takion recv failed: Connection refused"))
+		XCTAssertFalse(watch.note("Takion failed to receive init ack"))
+	}
+
+	@MainActor func testMessageNamesTheConsoleAndHowToRestartIt() {
+		let ps5 = StreamSession.stalledStartMessage("PS5-304", ps5: true)
+		XCTAssertTrue(ps5.hasPrefix("PS5-304 answered"))
+		XCTAssertTrue(ps5.contains("Restart PS5"))
+		XCTAssertTrue(StreamSession.stalledStartMessage("Living room", ps5: false).contains("Restart PS4"))
+	}
+}
