@@ -157,6 +157,9 @@ struct MouseStick {
 	/// One movement report; `t` is the event's own time, in seconds since startup.
 	mutating func move(dx: Double, dy: Double, at t: Double) {
 		if let last = samples.last {
+			// A delayed event can follow a report stamped with system uptime.
+			// Never let a backwards timestamp reverse the velocity estimate.
+			guard t >= last.t else { return }
 			let gap = t - last.t
 			if gap > 0, gap < Self.longestGap {
 				let g = max(0.000_25, gap)

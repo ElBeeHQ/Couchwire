@@ -25,6 +25,19 @@ private final class Output {
 }
 
 final class PCMRingBufferTests: XCTestCase {
+	@MainActor
+	func testFormatChangeBuffersImmediatelyAndFinishRejectsLateAudio() {
+		let player = AudioPlayer()
+		player.configure(channels: 2, sampleRate: 48000)
+		player.configure(channels: 1, sampleRate: 24000)
+		[Int16](repeating: 1, count: 240).withUnsafeBufferPointer { player.enqueue($0) }
+		XCTAssertEqual(player.status?.bufferedMs, 10)
+		player.finish()
+		player.configure(channels: 2, sampleRate: 48000)
+		XCTAssertNil(player.status)
+	}
+
+
 	/// 1 kHz "sample rate" keeps the numbers small: a 20 ms reserve is 20 frames.
 	private func ring(min: Double = 0.02, max: Double = 0.1) -> PCMRingBuffer {
 		PCMRingBuffer(sampleRate: 1000, channels: 2, minimum: min, maximum: max)

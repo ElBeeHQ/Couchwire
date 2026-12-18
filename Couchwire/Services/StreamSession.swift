@@ -419,7 +419,14 @@ final class StreamSession {
 				micProblem = "Allow Couchwire in System Settings › Privacy & Security › Microphone."
 				return
 			}
-			guard handle == h else { return }
+			guard handle == h, phase == .streaming else { return }
+			media.audio.microphone.onRecoveryFailure = { [weak self] in
+				guard let self, self.micOn, let current = self.handle else { return }
+				_ = cw_session_mic_set_muted(current, true)
+				self.micOn = false
+				self.input?.muteLight(true)
+				self.micProblem = "The microphone stopped after the audio device changed. Turn it on to try again."
+			}
 			media.audio.microphone.send = { cw_session_mic_frame(h, $0) }
 			guard media.audio.setMicrophone(true) else {
 				micProblem = "Couldn’t use the microphone."

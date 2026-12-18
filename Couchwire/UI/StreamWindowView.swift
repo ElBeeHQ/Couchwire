@@ -111,13 +111,12 @@ struct StreamWindowView: View {
 			}
 			.animation(.snappy(duration: 0.25), value: model.session?.pointerCaptured)
 			.animation(.snappy(duration: 0.25), value: captureBannerFull)
-			.onChange(of: model.session?.pointerCaptured) { _, captured in
-				captureBannerFull = captured == true
-				guard captured == true else { return }
-				Task {
-					try? await Task.sleep(for: .seconds(4))
-					captureBannerFull = false
-				}
+			.task(id: model.session?.pointerCaptured) {
+				captureBannerFull = model.session?.pointerCaptured == true
+				guard captureBannerFull else { return }
+				do { try await Task.sleep(for: .seconds(4)) }
+				catch { return }
+				captureBannerFull = false
 			}
 			.ignoresSafeArea()
 		.background(WindowConfigurator(state: window))
@@ -323,8 +322,8 @@ private struct PeerWiFiBanner: View {
 				.font(.title2)
 				.foregroundStyle(.orange)
 			VStack(alignment: .leading, spacing: 2) {
-				Text("Another app is interrupting your Wi-Fi").font(.headline)
-				Text("The stream stutters each time something on your Mac looks for nearby devices over AirDrop’s Wi-Fi. Apps that share files with phones often do this every few minutes. Quit them while you play, and turn AirDrop off in Control Centre.")
+				Text("Nearby device activity may be affecting Wi-Fi").font(.headline)
+				Text("Stream interruptions coincided with nearby device activity. Try pausing file sharing or turning off AirDrop in Control Centre while you play.")
 					.font(.callout)
 					.foregroundStyle(.secondary)
 					.fixedSize(horizontal: false, vertical: true)

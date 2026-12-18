@@ -144,6 +144,13 @@ final class KeyboardMouseTests: XCTestCase {
 		return out
 	}
 
+	func testDelayedReportCannotReverseMouseLook() {
+		var stick = MouseStick()
+		stick.move(dx: 4, dy: 0, at: 10)
+		stick.move(dx: 4, dy: 0, at: 9.98)
+		XCTAssertGreaterThan(stick.tick(at: 10).x, 0)
+	}
+
 	func testStillMouseLeavesTheStickCentred() {
 		var m = MouseStick()
 		let p = m.tick(at: 10)

@@ -129,23 +129,33 @@ final class MicrophoneCapture: @unchecked Sendable {
 		log.info("Microphone off")
 	}
 
+	/// Main queue, after automatic recovery has stopped capture.
+	var onRecoveryFailure: (@MainActor () -> Void)?
+
+	@MainActor private func reportRecoveryFailure() {
+		guard !muted else { return }
+		muted = true
+		onRecoveryFailure?()
+	}
+
 	/// Several changes often come in a row while a device switches over: wait for them to settle.
 	private func scheduleRebuild() {
 		rebuild?.cancel()
-		let work = DispatchWorkItem { [weak self] in self?.rebuildAfterDeviceChange() }
+		let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.rebuildAfterDeviceChange() } }
 		rebuild = work
 		DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
 	}
 
 	/// Main thread. A new engine, set up as in `start` (voice processing first, then the input's
 	/// format), keeping whether it's muted.
-	private func rebuildAfterDeviceChange() {
+	@MainActor private func rebuildAfterDeviceChange() {
 		guard let engine, !engine.isRunning else { return }
 		let now = CACurrentMediaTime()
 		rebuilds.removeAll { now - $0 > 10 }
 		guard rebuilds.count < 3 else {
 			log.error("Microphone input keeps changing; leaving it off")
 			stop()
+			reportRecoveryFailure()
 			return
 		}
 		rebuilds.append(now)
@@ -154,6 +164,7 @@ final class MicrophoneCapture: @unchecked Sendable {
 			log.notice("Microphone restarted after the audio device changed")
 		} else {
 			log.error("Microphone couldn't restart after the audio device changed")
+			reportRecoveryFailure()
 		}
 	}
 

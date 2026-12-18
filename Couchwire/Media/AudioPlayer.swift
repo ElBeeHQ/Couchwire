@@ -11,6 +11,7 @@ final class AudioPlayer: @unchecked Sendable {
 	/// thread ends playback while libchiaki's audio thread may still be writing.
 	private struct Shared {
 		var ring: PCMRingBuffer?
+		var sampleRate: Double = 48_000
 		/// After `finish`: libchiaki's last sound is ignored and playback isn't restarted.
 		var finished = false
 	}
@@ -30,11 +31,11 @@ final class AudioPlayer: @unchecked Sendable {
 	/// At home: once the network has been calm for a while, bring the reserve back down quickly
 	/// after a burst (a Wi-Fi scan, say), so the sound doesn't trail the picture for minutes.
 	var fastRecovery = false
-	private var sampleRate: Double = 48_000
 
 	/// The reserve now and how many gaps there have been, for the stats panel.
 	var status: (bufferedMs: Double, targetMs: Double, gaps: Int)? {
-		shared.withLock { $0.ring }?.status(sampleRate: sampleRate)
+		let snapshot = shared.withLock { $0 }
+		return snapshot.ring?.status(sampleRate: snapshot.sampleRate)
 	}
 
 	var volume: Float {
@@ -44,17 +45,29 @@ final class AudioPlayer: @unchecked Sendable {
 
 	/// libchiaki's audio thread, when the stream's format is known.
 	func configure(channels: Int, sampleRate: Double) {
-		guard !shared.withLock({ $0.finished }) else { return }
+		let ring = PCMRingBuffer(sampleRate: sampleRate, channels: channels,
+								 minimum: minimumLatency, maximum: maximumLatency, fastRecovery: fastRecovery)
+		// Publish the buffer before the first PCM callback. Keep engine changes on
+		// the same queue as device recovery and teardown.
+		let accepted = shared.withLock { state in
+			guard !state.finished else { return false }
+			state.ring = ring
+			state.sampleRate = sampleRate
+			return true
+		}
+		guard accepted else { return }
+		DispatchQueue.main.async { [weak self] in
+			guard let self, self.shared.withLock({ $0.ring === ring }) else { return }
+			self.startPlayback(ring: ring, channels: channels, sampleRate: sampleRate)
+		}
+	}
+
+	private func startPlayback(ring: PCMRingBuffer, channels: Int, sampleRate: Double) {
 		if let sourceNode {
 			engine.stop()
 			engine.detach(sourceNode)
 			self.sourceNode = nil
 		}
-		let ring = PCMRingBuffer(sampleRate: sampleRate, channels: channels,
-								 minimum: minimumLatency, maximum: maximumLatency, fastRecovery: fastRecovery)
-		shared.withLock { $0.ring = ring }
-		self.sampleRate = sampleRate
-
 		guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate,
 										 channels: AVAudioChannelCount(channels), interleaved: false) else { return }
 
@@ -148,8 +161,7 @@ final class AudioPlayer: @unchecked Sendable {
 		}
 	}
 
-	/// Stops the engine. Main thread, after the session is freed: libchiaki's audio thread, which can
-	/// restart the engine in `configure`, has finished by then.
+	/// Stops the engine on the main thread after the session is freed.
 	func stopPlayback() {
 		if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
 		configObserver = nil

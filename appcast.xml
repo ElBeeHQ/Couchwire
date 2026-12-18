@@ -3,6 +3,28 @@
     <channel>
         <title>Couchwire</title>
         <item>
+            <title>0.2.9</title>
+            <pubDate>Tue, 01 Dec 2026 09:33:26 +0000</pubDate>
+            <link>https://github.com/ElBeeHQ/Couchwire</link>
+            <sparkle:version>0.2.9</sparkle:version>
+            <sparkle:shortVersionString>0.2.9</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[# Couchwire 0.2.9: Keyboard and mouse
+
+*1 December 2026*
+
+You can now play with your Mac's keyboard and mouse, with or without a controller. Couchwire also tells you when macOS or another app is getting in the way of your network.
+
+### Added
+
+- **Keyboard and mouse.** WASD moves, the arrow keys are the D-pad, Space is Cross and Esc is Circle, so it closes menus. Click into the stream and the mouse looks around: left click is R2 and right click is L2. A banner shows while the mouse is in use, and Esc gets your pointer back. Keys and the mouse work alongside a connected controller. Settings has a new Controls tab with the full key list, mouse sensitivity and an option to invert looking up and down. To leave full screen, press **Control-Command-F**.
+- **A warning when macOS blocks Couchwire from your network.** macOS can sometimes cut Couchwire off from your local network without asking, for example after the Mac changes network or you switch to another Mac account and back. Couchwire now says so in the console list, with a button to the Local Network settings and how to fix it.
+- **A tip when another app interrupts your Wi-Fi.** Apps that look for nearby devices over AirDrop's Wi-Fi make the stream stutter every few minutes. When Couchwire sees this happening, it says so and suggests what to quit or turn off.
+]]></description>
+            <enclosure url="https://github.com/ElBeeHQ/Couchwire/releases/download/v0.2.9/Couchwire-0.2.9.dmg" length="7259778" type="application/octet-stream" sparkle:edSignature="WujR6aL0ZdHZUvN24o78si3eys7knFkV2m65CR60YMCiNntqdzXrFc+oIIi4sZYF4W6S1U3FWHuT6vqji26YDg=="/>
+        </item>
+        <item>
             <title>0.2.8</title>
             <pubDate>Sun, 29 Nov 2026 02:28:22 +0000</pubDate>
             <link>https://github.com/ElBeeHQ/Couchwire</link>
@@ -48,47 +70,6 @@ Cancelling an internet connect no longer leaves part of it running in the backgr
 - **Your console's name stays out of the Mac's log** when a connect fails, finishing a change from 0.2.6.
 ]]></description>
             <enclosure url="https://github.com/ElBeeHQ/Couchwire/releases/download/v0.2.7/Couchwire-0.2.7.dmg" length="7182770" type="application/octet-stream" sparkle:edSignature="qvE3pTOvc7fGIxReO8kLNk7ZXR4wYq60/9h1prbGs6pdMx9qgS+eA2ie6+Ss4YQ0P36XM+m9a0YRoGsRisafCg=="/>
-        </item>
-        <item>
-            <title>0.2.6</title>
-            <pubDate>Wed, 25 Nov 2026 17:42:42 +0000</pubDate>
-            <link>https://github.com/ElBeeHQ/Couchwire</link>
-            <sparkle:version>0.2.6</sparkle:version>
-            <sparkle:shortVersionString>0.2.6</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="markdown"><![CDATA[# Couchwire 0.2.6: Game volume, and a steadier app
-
-*25 November 2026*
-
-Game sound gets its own volume and mute, you can cancel a connect while the PS5 is waking, and a set of under-the-hood fixes make the app steadier.
-
-### Added
-
-- **Game volume and mute.** A Sound button in the stream controls sets the game's volume on your Mac, separately from the Mac's own volume, and mutes it. **Control-Command-S** mutes and unmutes. The volume is remembered; mute lasts for the session, so the next one never starts silent by surprise. Your microphone isn't affected.
-- **Cancel while connecting.** The Connecting panel on your home network always has a Cancel button now, and while a console is waking from rest mode its card shows Cancel instead of a spinner.
-
-### Changed
-
-- **Quicker reconnects over the internet.** After a network change, Couchwire keeps asking your PS5 within the same PlayStation Network session instead of starting a new one each time, which saves several seconds.
-- **Clearer console cards.** The line under a console's name no longer repeats its status. It says what Play will do (wake it, for example) or which network it's on. With your consoles set up, the Nearby section shrinks to a quiet line until a new console turns up.
-- **One verdict on responsiveness.** The dot in the stream controls and the rating in the performance panel now use the same thresholds, so they never disagree.
-- **Console Settings shows which console** you're changing, at the top of the sheet.
-- **Better with VoiceOver.** The settings button on each console card and the close buttons on the stream's banners have proper names, and are easier to click.
-
-### Fixed
-
-- **Sound and haptics never wait.** The parts that play game sound and drive the controller's voice coils no longer wait on a lock, which removes a rare source of crackles.
-- **Less work per frame.** Each video frame is now copied once on its way to the decoder instead of three times, and the work Couchwire does on each frame before decoding takes about a seventh of the time it did.
-- **A crash when unplugging the controller.** Couchwire could close the controller's connection while a report from it was still being handled.
-- **Fewer details in the Mac's log.** Your console's name and network addresses are no longer written to the system log in plain text.
-- Smaller fixes for pairing and the video decoder that could leave a little memory behind or, rarely, misbehave.
-
-**Update:** Couchwire 0.1.0 and later offer this update by themselves; or choose **Couchwire › Check for Updates…**. New here? Download `Couchwire-0.2.6.dmg`, open it, and drag Couchwire onto Applications. Needs macOS 14 or later on Apple silicon. The app is not notarised, so the first time macOS may say it cannot verify it: open System Settings > Privacy & Security, scroll to the message about Couchwire and click **Open Anyway**.
-
-**Source:** Couchwire is free software under the GNU AGPL v3. `Couchwire-0.2.6-source.tar.gz` is the source of this release, including chiaki-ng, and `Couchwire-0.2.6-dependencies-source.tar` holds the exact sources of the libraries it's built with.
-]]></description>
-            <enclosure url="https://github.com/ElBeeHQ/Couchwire/releases/download/v0.2.6/Couchwire-0.2.6.dmg" length="7180737" type="application/octet-stream" sparkle:edSignature="n2N/iGOTnLe/NWgpbqziDtCbckRetqPHZkxvFVC+VaDPJfGg9YVy096/wZO1dapswwGX2VWQJuWvBzjRb6ghCg=="/>
         </item>
     </channel>
 </rss>
