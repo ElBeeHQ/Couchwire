@@ -71,6 +71,8 @@ final class Upscaler: @unchecked Sendable {
 	private var _output = ""
 	/// GPU time of the last upscaled frame, in ms, for the stats log.
 	private var _gpuMs = 0.0
+	/// Frames skipped because the GPU was still busy with earlier ones, for the stats log.
+	private var _busySkips = 0
 	/// Upscaled frames in a row whose GPU work failed; after `maxErrors` upscaling gives up.
 	private var errors = 0
 	static let maxErrors = 3
@@ -98,6 +100,7 @@ final class Upscaler: @unchecked Sendable {
 	/// Whether a scaler and its frames are allocated right now.
 	var holdsResources: Bool { lock.withLock { current != nil } }
 	var gpuMs: Double { lock.withLock { _gpuMs } }
+	var busySkips: Int { lock.withLock { _busySkips } }
 	/// Whether Metal or a scaler for a new size is being set up right now.
 	var preparing: Bool { lock.withLock { building != nil } }
 	/// For tests: the next this-many upscaled frames fail as if the GPU had.
@@ -133,16 +136,31 @@ final class Upscaler: @unchecked Sendable {
 		setupQueue.sync {}
 	}
 
+	enum Outcome: Equatable {
+		/// On the GPU: `done` will be called.
+		case scaling
+		/// Show the frame as it is: upscaling off, the window no bigger than the frame, the scaler still
+		/// being built for a new size, or a frame that couldn't be set up.
+		case plain
+		/// The GPU is still busy with earlier frames: skip this one, so the last upscaled frame stays up.
+		/// Showing it as it is instead would mix in a frame the display layer converts itself, and in
+		/// HDR that one can differ in brightness, which flickers.
+		case busy
+	}
+
+	/// Whether `buffer` went to the GPU (see `submit`).
+	func upscale(_ buffer: CVPixelBuffer, done: @escaping (CVPixelBuffer?, CFTimeInterval) -> Void) -> Bool {
+		submit(buffer, done: done) == .scaling
+	}
+
 	/// Scales `buffer` and calls `done` with the result and the host time it was ready, from Metal's
 	/// completion thread, exactly once; with nil if the GPU work failed, so the caller shows `buffer` as
 	/// it is instead (after several failures in a row upscaling turns itself off for the session).
-	/// Returns false (and never calls `done`) when the frame should go out as it is:
-	/// upscaling off, the window no bigger than the frame, the scaler still being built for a new size,
-	/// or the GPU still busy with earlier frames.
-	func upscale(_ buffer: CVPixelBuffer, done: @escaping (CVPixelBuffer?, CFTimeInterval) -> Void) -> Bool {
+	/// `done` is called only when this returns `.scaling`.
+	func submit(_ buffer: CVPixelBuffer, done: @escaping (CVPixelBuffer?, CFTimeInterval) -> Void) -> Outcome {
 		lock.lock()
 		defer { lock.unlock() }
-		guard _enabled, _unavailable == nil else { return false }
+		guard _enabled, _unavailable == nil else { return .plain }
 		let inW = CVPixelBufferGetWidth(buffer), inH = CVPixelBufferGetHeight(buffer)
 		// Fit the frame's shape inside the window, in even pixels.
 		let fit = min(Double(target.width) / Double(inW), Double(target.height) / Double(inH))
@@ -150,7 +168,7 @@ final class Upscaler: @unchecked Sendable {
 		// Less than 5% bigger isn't worth the work (or the memory).
 		guard fit > 1.05, outW > 0, outH > 0 else {
 			releaseLocked()
-			return false
+			return .plain
 		}
 		let key = Key(inW: inW, inH: inH, outW: outW, outH: outH, copy: _forceCopy)
 		guard let gpu, let current, current.key == key else {
@@ -159,26 +177,29 @@ final class Upscaler: @unchecked Sendable {
 				building = key
 				setupQueue.async { [weak self] in self?.build(key) }
 			}
-			return false
+			return .plain
 		}
-		// Never queue frames up: a late frame shows unscaled rather than adding delay.
-		guard inFlight < 2 else { return false }
+		// Never queue frames up: a frame that would wait is skipped rather than adding delay.
+		guard inFlight < 2 else {
+			_busySkips += 1
+			return .busy
+		}
 
 		let tenBit = CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
 		guard let y = texture(gpu.cache, buffer, plane: 0, format: tenBit ? .r16Unorm : .r8Unorm),
-			  let c = texture(gpu.cache, buffer, plane: 1, format: tenBit ? .rg16Unorm : .rg8Unorm) else { return false }
+			  let c = texture(gpu.cache, buffer, plane: 1, format: tenBit ? .rg16Unorm : .rg8Unorm) else { return .plain }
 		var outBuffer: CVPixelBuffer?
 		guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, current.pool, &outBuffer) == kCVReturnSuccess, let outBuffer,
 			  let out = texture(gpu.cache, outBuffer, plane: -1, format: displayFormat,
 								usage: current.scaled == nil ? current.scaler.outputTextureUsage : .shaderWrite),
 			  let commands = gpu.queue.makeCommandBuffer(),
 			  let yTex = CVMetalTextureGetTexture(y), let cTex = CVMetalTextureGetTexture(c), let outTex = CVMetalTextureGetTexture(out)
-		else { return false }
+		else { return .plain }
 
 		let matrix = CVBufferCopyAttachment(buffer, kCVImageBufferYCbCrMatrixKey, nil) as? String
 		let siting = CVBufferCopyAttachment(buffer, kCVImageBufferChromaLocationTopFieldKey, nil) as? String
 		var params = Self.params(bt2020: matrix == (kCVImageBufferYCbCrMatrix_ITU_R_2020 as String), tenBit: tenBit, chroma: siting)
-		guard let encoder = commands.makeComputeCommandEncoder() else { return false }
+		guard let encoder = commands.makeComputeCommandEncoder() else { return .plain }
 		encoder.setComputePipelineState(gpu.convert)
 		encoder.setTexture(yTex, index: 0)
 		encoder.setTexture(cTex, index: 1)
@@ -194,7 +215,7 @@ final class Upscaler: @unchecked Sendable {
 		current.scaler.encode(commandBuffer: commands)
 
 		if let scaled = current.scaled {
-			guard let encoder = commands.makeComputeCommandEncoder() else { return false }
+			guard let encoder = commands.makeComputeCommandEncoder() else { return .plain }
 			encoder.setComputePipelineState(gpu.store)
 			encoder.setTexture(scaled, index: 0)
 			encoder.setTexture(outTex, index: 1)
@@ -235,7 +256,7 @@ final class Upscaler: @unchecked Sendable {
 			if giveUp { self?.markUnavailable("The graphics chip kept failing to upscale frames") }
 		}
 		commands.commit()
-		return true
+		return .scaling
 	}
 
 	// MARK: - Private

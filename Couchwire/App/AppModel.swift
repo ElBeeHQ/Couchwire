@@ -122,6 +122,8 @@ final class AppModel {
 	}
 
 	@ObservationIgnored private var discovery: DiscoveryService?
+	@ObservationIgnored private var pathObserver: NSObjectProtocol?
+	@ObservationIgnored private var discoveryRestart: Task<Void, Never>?
 
 	/// macOS is blocking Couchwire from the local network (see `LocalNetworkWatch`).
 	private(set) var localNetworkBlocked = false
@@ -153,6 +155,11 @@ final class AppModel {
 	init() {
 		_ = cw_init()
 		PathWatcher.start()
+		if !Self.isDemo {
+			pathObserver = NotificationCenter.default.addObserver(forName: PathWatcher.didChange, object: nil, queue: .main) { [weak self] _ in
+				MainActor.assumeIsolated { self?.networkChanged() }
+			}
+		}
 		Task { await checkPSNSignIn(); await refreshPSNDevices() }
 		if !Self.isDemo {
 			Task { [weak self] in
@@ -253,6 +260,21 @@ final class AppModel {
 
 	func stopDiscovery() {
 		discovery?.stop()
+	}
+
+	/// Discovery asks on each network the Mac is on, read when it starts. After a move to another network
+	/// it would keep asking on the old one (and miss one joined since), so it starts again once the
+	/// changes have settled. What it had found goes with it: those consoles were on the old network.
+	private func networkChanged() {
+		discoveryRestart?.cancel()
+		discoveryRestart = Task { [weak self] in
+			try? await Task.sleep(for: .seconds(1))
+			guard !Task.isCancelled, let self, let discovery, discovery.isRunning else { return }
+			discovery.stop()
+			discovered = []
+			discovery.start()
+			StreamSession.timing.notice("Network changed; discovery started again")
+		}
 	}
 
 	private func updateDiscovered(_ list: [DiscoveredConsole]) {

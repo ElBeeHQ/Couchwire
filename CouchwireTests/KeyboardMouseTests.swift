@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Couchwire
 
@@ -62,6 +63,59 @@ final class KeyboardMouseTests: XCTestCase {
 		XCTAssertEqual(st.output.rightY, 0)
 	}
 
+	func testMouseButtonsNoLongerDownAreLetGo() {
+		var st = KeyboardMouseState()
+		st.mouseButton(0, down: true)
+		st.mouseButton(1, down: true)
+		XCTAssertFalse(st.releaseMouseButtons(notIn: 0b11))   // both still down
+		XCTAssertTrue(st.releaseMouseButtons(notIn: 0b10))    // the left button's up went elsewhere
+		XCTAssertEqual(st.output.r2, 0)
+		XCTAssertEqual(st.output.l2, 255)
+	}
+
+	func testOnlyLeftShiftCountsForL3() {
+		// Raw modifier flags: the generic Shift bit (0x20000) plus each key's own bit.
+		XCTAssertTrue(KeyboardMouseState.leftShiftDown(modifierFlags: 0x20002))
+		XCTAssertFalse(KeyboardMouseState.leftShiftDown(modifierFlags: 0x20004))   // Right Shift only
+		XCTAssertTrue(KeyboardMouseState.leftShiftDown(modifierFlags: 0x20006))    // both
+		XCTAssertFalse(KeyboardMouseState.leftShiftDown(modifierFlags: 0))
+	}
+
+	// MARK: Keys from the stream window
+
+	private func keyEvent(_ code: UInt16, down: Bool, flags: NSEvent.ModifierFlags = []) -> NSEvent {
+		NSEvent.keyEvent(with: down ? .keyDown : .keyUp, location: .zero, modifierFlags: flags, timestamp: 0,
+						 windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+						 isARepeat: false, keyCode: code)!
+	}
+
+	@MainActor
+	func testAKeyLetGoWhileCommandIsHeldIsReleased() throws {
+		try XCTSkipUnless(KeyboardMouseSettings.enabled, "Keyboard and mouse is switched off in Settings")
+		var sent: [KeyboardMouseOutput] = []
+		let input = KeyboardMouseInput { sent.append($0) }
+		input.streaming = true
+		XCTAssertTrue(input.key(keyEvent(w, down: true), down: true))
+		XCTAssertEqual(sent.last?.leftY, -32767)
+		// Command pressed while W is held, then W let go.
+		XCTAssertFalse(input.key(keyEvent(d, down: true, flags: .command), down: true))   // a shortcut
+		XCTAssertTrue(input.key(keyEvent(w, down: false, flags: .command), down: false))
+		XCTAssertEqual(sent.last, KeyboardMouseOutput())
+	}
+
+	@MainActor
+	func testKeysWaitForTheStreamAndAreLetGoWhenItStops() throws {
+		try XCTSkipUnless(KeyboardMouseSettings.enabled, "Keyboard and mouse is switched off in Settings")
+		var sent: [KeyboardMouseOutput] = []
+		let input = KeyboardMouseInput { sent.append($0) }
+		XCTAssertFalse(input.key(keyEvent(w, down: true), down: true))   // still connecting
+		XCTAssertTrue(sent.isEmpty)
+		input.streaming = true
+		XCTAssertTrue(input.key(keyEvent(w, down: true), down: true))
+		input.streaming = false
+		XCTAssertEqual(sent.last, KeyboardMouseOutput())
+	}
+
 	func testEscGoesBackAndCommandIsNeverMapped() {
 		XCTAssertEqual(KeyboardMouseState.keys[53], .button(CW_BUTTON_CIRCLE))
 		XCTAssertNil(KeyboardMouseState.keys[55])   // Command stays free for shortcuts
@@ -69,9 +123,37 @@ final class KeyboardMouseTests: XCTestCase {
 
 	// MARK: Mouse look
 
+	/// Moves at a steady `speed` (points per second, to the right) with reports `eventHz` times a second,
+	/// ticking 120 times a second, and returns each tick's tilt from 0 to 1 after `warmUp` seconds.
+	private func steadyTilts(speed: Double, eventHz: Double, sensitivity: Double = 1,
+							 seconds: Double = 0.6, warmUp: Double = 0.2) -> [Double] {
+		var m = MouseStick()
+		m.sensitivity = sensitivity
+		var out: [Double] = []
+		var nextEvent = 0.0
+		let start = 1000.0
+		for i in 1...Int(seconds * 120) {
+			let now = Double(i) / 120
+			while nextEvent <= now {
+				m.move(dx: speed / eventHz, dy: 0, at: start + nextEvent)
+				nextEvent += 1 / eventHz
+			}
+			let p = m.tick(at: start + now)
+			if now >= warmUp { out.append(Double(p.x) / 32767) }
+		}
+		return out
+	}
+
+	func testDelayedReportCannotReverseMouseLook() {
+		var stick = MouseStick()
+		stick.move(dx: 4, dy: 0, at: 10)
+		stick.move(dx: 4, dy: 0, at: 9.98)
+		XCTAssertGreaterThan(stick.tick(at: 10).x, 0)
+	}
+
 	func testStillMouseLeavesTheStickCentred() {
 		var m = MouseStick()
-		let p = m.tick(dt: 1.0 / 120)
+		let p = m.tick(at: 10)
 		XCTAssertEqual(p.x, 0)
 		XCTAssertEqual(p.y, 0)
 	}
@@ -79,47 +161,47 @@ final class KeyboardMouseTests: XCTestCase {
 	func testMovingRightAndDownTiltsRightAndDown() {
 		var m = MouseStick()
 		var p = (x: Int16(0), y: Int16(0))
-		for _ in 0..<5 {
-			m.move(dx: 5, dy: 5)
-			p = m.tick(dt: 1.0 / 120)
+		for i in 0..<5 {
+			let t = 10 + Double(i) / 120
+			m.move(dx: 5, dy: 5, at: t)
+			p = m.tick(at: t)
 		}
 		XCTAssertGreaterThan(p.x, 0)
 		XCTAssertGreaterThan(p.y, 0)
 		XCTAssertEqual(p.x, p.y)
 	}
 
-	func testSlowMovementStillClearsTheDeadZone() {
-		var m = MouseStick()
-		var p = (x: Int16(0), y: Int16(0))
-		for _ in 0..<10 {
-			m.move(dx: 0.2, dy: 0)
-			p = m.tick(dt: 1.0 / 120)
+	/// A trackpad reports about 60 times a second, half the tick rate. The stick must hold steady at the
+	/// right tilt, not shake between ticks with and without a report.
+	func testTrackpadRateGivesASteadyTilt() {
+		for speed in [100.0, 300, 800] {
+			let tilts = steadyTilts(speed: speed, eventHz: 60)
+			let want = MouseStick.tilt(speed: speed, sensitivity: 1)
+			for t in tilts { XCTAssertEqual(t, want, accuracy: 0.01, "\(speed) pt/s") }
 		}
-		XCTAssertGreaterThan(Double(p.x) / 32767, MouseStick.lift * 0.9)
+	}
+
+	func testTrackpadAndMouseRatesTiltTheSame() {
+		for hz in [60.0, 90, 125, 1000] {
+			let tilts = steadyTilts(speed: 400, eventHz: hz)
+			let mean = tilts.reduce(0, +) / Double(tilts.count)
+			XCTAssertEqual(mean, MouseStick.tilt(speed: 400, sensitivity: 1), accuracy: 0.01, "\(hz) Hz")
+			XCTAssertLessThan(tilts.max()! - tilts.min()!, 0.02, "\(hz) Hz shakes")
+		}
+	}
+
+	func testSlowMovementStillClearsTheDeadZone() {
+		let tilts = steadyTilts(speed: 10, eventHz: 60)
+		XCTAssertGreaterThanOrEqual(tilts.min()!, MouseStick.lift)
 	}
 
 	func testFastMovementIsCapped() {
-		var m = MouseStick()
-		var p = (x: Int16(0), y: Int16(0))
-		for _ in 0..<20 {
-			m.move(dx: 500, dy: 0)
-			p = m.tick(dt: 1.0 / 120)
-		}
-		XCTAssertLessThanOrEqual(p.x, 32767)
-		XCTAssertGreaterThan(p.x, 32000)
+		let tilts = steadyTilts(speed: 20000, eventHz: 60)
+		for t in tilts { XCTAssertEqual(t, 1, accuracy: 0.001) }
 	}
 
 	func testHigherSensitivityTiltsFurther() {
-		func tilt(_ sensitivity: Double) -> Int16 {
-			var m = MouseStick()
-			m.sensitivity = sensitivity
-			var p = (x: Int16(0), y: Int16(0))
-			for _ in 0..<10 {
-				m.move(dx: 3, dy: 0)
-				p = m.tick(dt: 1.0 / 120)
-			}
-			return p.x
-		}
+		func tilt(_ sensitivity: Double) -> Double { steadyTilts(speed: 200, eventHz: 60, sensitivity: sensitivity).last! }
 		XCTAssertGreaterThan(tilt(2), tilt(1))
 		XCTAssertGreaterThan(tilt(1), tilt(0.5))
 	}
@@ -128,22 +210,29 @@ final class KeyboardMouseTests: XCTestCase {
 		var m = MouseStick()
 		m.invertY = true
 		var p = (x: Int16(0), y: Int16(0))
-		for _ in 0..<5 {
-			m.move(dx: 0, dy: 5)
-			p = m.tick(dt: 1.0 / 120)
+		for i in 0..<5 {
+			let t = 10 + Double(i) / 120
+			m.move(dx: 0, dy: 5, at: t)
+			p = m.tick(at: t)
 		}
 		XCTAssertLessThan(p.y, 0)
 	}
 
-	func testStickReturnsToCentreWhenTheMouseStops() {
+	func testStickCentresSoonAfterTheMovementStops() {
 		var m = MouseStick()
-		for _ in 0..<5 {
-			m.move(dx: 10, dy: 0)
-			_ = m.tick(dt: 1.0 / 120)
-		}
-		var p = (x: Int16(1), y: Int16(0))
-		for _ in 0..<10 { p = m.tick(dt: 1.0 / 120) }
-		XCTAssertEqual(p.x, 0)
+		for i in 0..<30 { m.move(dx: 10, dy: 0, at: 10 + Double(i) / 60) }
+		let last = 10 + 29.0 / 60
+		XCTAssertGreaterThan(m.tick(at: last + 0.01).x, 0)   // between reports: still moving
+		XCTAssertEqual(m.tick(at: last + 0.05).x, 0)          // three reports missed: stopped
+	}
+
+	func testAPauseDoesNotChangeTheLearnedReportRate() {
+		var m = MouseStick()
+		for i in 0..<30 { m.move(dx: 5, dy: 0, at: 10 + Double(i) / 60) }
+		let learned = m.interval
+		XCTAssertEqual(learned, 1.0 / 60, accuracy: 0.0005)
+		m.move(dx: 5, dy: 0, at: 12)   // after a pause of a second and a half
+		XCTAssertEqual(m.interval, learned)
 	}
 
 	// MARK: Merging with a controller

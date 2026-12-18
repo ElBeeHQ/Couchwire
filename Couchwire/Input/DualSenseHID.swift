@@ -15,11 +15,15 @@ final class DualSenseHID: @unchecked Sendable {
 	private let manager: IOHIDManager
 	private let device: IOHIDDevice
 	let isBluetooth: Bool
-	/// Called once, on the HID queue, the first time a report fails to send — typically
+	/// Called once, on the output queue, the first time a report fails to send — typically
 	/// because the controller disconnected or switched between Bluetooth and USB.
 	var onFailure: (() -> Void)?
 	private var failed = false
+	/// Input reports (the PS and mute buttons, and their timing) arrive here.
 	private let queue = DispatchQueue(label: "Couchwire.hid", qos: .userInteractive)
+	/// Output reports go out here. Sending one over Bluetooth can block for tens of milliseconds,
+	/// which would hold up input reports if they shared a queue.
+	private let outputQueue = DispatchQueue(label: "Couchwire.hid.output", qos: .userInteractive)
 	private let log = Logger(subsystem: "Couchwire", category: "Feedback")
 	private let reports: InputReports?
 
@@ -146,11 +150,11 @@ final class DualSenseHID: @unchecked Sendable {
 		Self.setMotorPower(&effects)
 		// Latest level wins: if Bluetooth is slow, skip stale levels rather than queueing
 		// them, so rumble never falls behind the game (and input reports aren't held up).
-		queue.async { [self] in
+		outputQueue.async { [self] in
 			let alreadyQueued = pendingRumble != nil
 			pendingRumble = effects
 			if alreadyQueued { return }
-			queue.async { [self] in
+			outputQueue.async { [self] in
 				guard let latest = pendingRumble else { return }
 				pendingRumble = nil
 				write(effects: latest)
@@ -158,7 +162,7 @@ final class DualSenseHID: @unchecked Sendable {
 		}
 	}
 
-	/// Rumble report waiting to go out; only touched on `queue`.
+	/// Rumble report waiting to go out; only touched on `outputQueue`.
 	private var pendingRumble: [UInt8]?
 
 	/// The orange light on the mute button: 0 off, 1 on, 2 pulsing.
@@ -181,10 +185,10 @@ final class DualSenseHID: @unchecked Sendable {
 	}
 
 	private func send(effects: [UInt8]) {
-		queue.async { [self] in write(effects: effects) }
+		outputQueue.async { [self] in write(effects: effects) }
 	}
 
-	/// Builds and sends one output report. Runs on `queue`.
+	/// Builds and sends one output report. Runs on `outputQueue`.
 	private func write(effects: [UInt8]) {
 		var report: [UInt8]
 		if isBluetooth {

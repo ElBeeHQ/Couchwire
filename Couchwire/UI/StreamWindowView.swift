@@ -111,13 +111,12 @@ struct StreamWindowView: View {
 			}
 			.animation(.snappy(duration: 0.25), value: model.session?.pointerCaptured)
 			.animation(.snappy(duration: 0.25), value: captureBannerFull)
-			.onChange(of: model.session?.pointerCaptured) { _, captured in
-				captureBannerFull = captured == true
-				guard captured == true else { return }
-				Task {
-					try? await Task.sleep(for: .seconds(4))
-					captureBannerFull = false
-				}
+			.task(id: model.session?.pointerCaptured) {
+				captureBannerFull = model.session?.pointerCaptured == true
+				guard captureBannerFull else { return }
+				do { try await Task.sleep(for: .seconds(4)) }
+				catch { return }
+				captureBannerFull = false
 			}
 			.ignoresSafeArea()
 		.background(WindowConfigurator(state: window))
@@ -323,8 +322,8 @@ private struct PeerWiFiBanner: View {
 				.font(.title2)
 				.foregroundStyle(.orange)
 			VStack(alignment: .leading, spacing: 2) {
-				Text("Another app is interrupting your Wi-Fi").font(.headline)
-				Text("The stream stutters each time something on your Mac looks for nearby devices over AirDrop’s Wi-Fi. Apps that share files with phones often do this every few minutes. Quit them while you play, and turn AirDrop off in Control Centre.")
+				Text("Nearby device activity may be affecting Wi-Fi").font(.headline)
+				Text("Stream interruptions coincided with nearby device activity. Try pausing file sharing or turning off AirDrop in Control Centre while you play.")
 					.font(.callout)
 					.foregroundStyle(.secondary)
 					.fixedSize(horizontal: false, vertical: true)
@@ -496,6 +495,7 @@ struct VideoLayerView: NSViewRepresentable {
 		var keyboardMouse: KeyboardMouseInput?
 		private var displayLink: CADisplayLink?
 		private var keyObservers: [NSObjectProtocol] = []
+		private var spaceObserver: NSObjectProtocol?
 
 		// MetalFX scales frames to the view's size in real pixels.
 		override func setFrameSize(_ newSize: NSSize) {
@@ -513,6 +513,11 @@ struct VideoLayerView: NSViewRepresentable {
 
 		override var isOpaque: Bool { true }
 		override var acceptsFirstResponder: Bool { true }
+		// Focus moving to another control in the window: its key-ups won't come here.
+		override func resignFirstResponder() -> Bool {
+			keyboardMouse?.releaseAll()
+			return super.resignFirstResponder()
+		}
 		// Keys go to the console while the stream has focus. Swallow the rest so typing doesn't
 		// beep, but leave Command shortcuts to the menus.
 		override func keyDown(with event: NSEvent) {
@@ -557,16 +562,28 @@ struct VideoLayerView: NSViewRepresentable {
 			displayLink = nil
 			keyObservers.forEach(NotificationCenter.default.removeObserver)
 			keyObservers = []
+			if let spaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver) }
+			spaceObserver = nil
 			guard let window else {
 				keyboardMouse?.releaseAll()
 				return
 			}
-			// Switching apps or windows: no key-up events will follow, so let go of everything.
+			// Whenever key-up and mouse-up events may go elsewhere, let go of everything and give the
+			// pointer back: switching apps or windows, a menu opening, going in or out of full screen,
+			// switching Space, and quitting.
+			let release: @Sendable (Notification) -> Void = { [weak self] _ in
+				MainActor.assumeIsolated { self?.keyboardMouse?.releaseAll() }
+			}
+			let nc = NotificationCenter.default
 			keyObservers = [
-				NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
-					MainActor.assumeIsolated { self?.keyboardMouse?.releaseAll() }
-				},
+				nc.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main, using: release),
+				nc.addObserver(forName: NSWindow.willEnterFullScreenNotification, object: window, queue: .main, using: release),
+				nc.addObserver(forName: NSWindow.willExitFullScreenNotification, object: window, queue: .main, using: release),
+				nc.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main, using: release),
+				nc.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main, using: release),
 			]
+			spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+				forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: release)
 			reportSize()
 			// Tracks the refresh cadence of whichever display the window is on, so we can
 			// tell how long each decoded frame waits for the next refresh.
@@ -706,7 +723,7 @@ private struct WindowConfigurator: NSViewRepresentable {
 				// While the pointer is captured for mouse look, Esc lets it go first.
 				if KeyboardMouseInput.active?.release() == true { return nil }
 				// With keyboard and mouse on, Esc is Circle (back) for the console.
-				if KeyboardMouseSettings.enabled, KeyboardMouseInput.active != nil { return event }
+				if KeyboardMouseSettings.enabled, KeyboardMouseInput.active?.streaming == true { return event }
 				guard w.styleMask.contains(.fullScreen) else { return event }
 				StreamWindowState.allowFullScreen(w)
 				w.toggleFullScreen(nil)

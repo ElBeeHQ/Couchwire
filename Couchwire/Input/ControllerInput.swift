@@ -134,7 +134,14 @@ final class ControllerInput: @unchecked Sendable {
 
 	private func attach(_ c: GCController) {
 		guard c !== controller, let pad = c.extendedGamepad else { return }
-		controller?.extendedGamepad?.valueChangedHandler = nil
+		// Let go of the previous controller fully. Which comes first, it stopping being current or this
+		// one becoming current, isn't defined; if this comes first, its detach finds nothing to do.
+		if let old = controller {
+			old.extendedGamepad?.valueChangedHandler = nil
+			old.motion?.valueChangedHandler = nil
+			old.motion?.sensorsActive = false
+			claimSystemButtons(old, false)
+		}
 		controller = c
 		c.handlerQueue = queue
 		log.info("Using controller: \(c.vendorName ?? "unknown")")

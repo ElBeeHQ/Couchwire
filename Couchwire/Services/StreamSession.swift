@@ -17,7 +17,9 @@ final class StreamSession {
 		case ended(error: String?)
 	}
 
-	private(set) var phase: Phase = .connecting
+	private(set) var phase: Phase = .connecting {
+		didSet { keyboardMouse?.streaming = phase == .streaming }
+	}
 	/// Still connecting (or waiting for the PIN).
 	var isStarting: Bool {
 		switch phase {
@@ -152,6 +154,9 @@ final class StreamSession {
 	@ObservationIgnored private var activity: NSObjectProtocol?
 	@ObservationIgnored private var box: Unmanaged<MediaSink>?
 	@ObservationIgnored private var statsTimer: Timer?
+	/// When the stream started playing, and when the decoder was last rebuilt for frames that never showed.
+	@ObservationIgnored private var streamingSince: CFTimeInterval = 0
+	@ObservationIgnored private var lastDecoderRebuild: CFTimeInterval = 0
 	@ObservationIgnored private var pinger: ConsolePinger?
 	/// Internet play: held while cw_session_psn_connect runs, so the session isn't freed under it.
 	@ObservationIgnored private let connecting = DispatchGroup()
@@ -414,7 +419,14 @@ final class StreamSession {
 				micProblem = "Allow Couchwire in System Settings › Privacy & Security › Microphone."
 				return
 			}
-			guard handle == h else { return }
+			guard handle == h, phase == .streaming else { return }
+			media.audio.microphone.onRecoveryFailure = { [weak self] in
+				guard let self, self.micOn, let current = self.handle else { return }
+				_ = cw_session_mic_set_muted(current, true)
+				self.micOn = false
+				self.input?.muteLight(true)
+				self.micProblem = "The microphone stopped after the audio device changed. Turn it on to try again."
+			}
 			media.audio.microphone.send = { cw_session_mic_frame(h, $0) }
 			guard media.audio.setMicrophone(true) else {
 				micProblem = "Couldn’t use the microphone."
@@ -440,6 +452,7 @@ final class StreamSession {
 		keepCoreLog = false
 		Self.timing.notice("Streaming after \(self.elapsed, privacy: .public) s (\(self.internet != nil ? "internet" : self.isHome ? "home" : "direct", privacy: .public))")
 		phase = .streaming
+		streamingSince = CACurrentMediaTime()
 		hasStreamed = true
 		// Just after a network change (a reconnect, usually) the Wi-Fi is still settling: give it longer
 		// before judging the stream, so the banner and automatic quality aren't misled.
@@ -528,6 +541,15 @@ final class StreamSession {
 		if silent > (PathWatcher.shared.secondsSinceChange < 15 ? 1.5 : 6) {
 			reportLost()
 			return
+		}
+		// Video arriving but none reaching the screen: the decoder has stopped working (it can after a GPU
+		// reset). Build a new one from a fresh keyframe rather than leave the picture frozen.
+		let now = CACurrentMediaTime()
+		let unseen = statsCollector.secondsSinceLastShown ?? (now - streamingSince)
+		if silent < 1, unseen > 2, now - lastDecoderRebuild > 3 {
+			lastDecoderRebuild = now
+			Self.timing.notice("No frame shown for \(unseen, format: .fixed(precision: 1)) s while video arrives; rebuilding the decoder")
+			media.decoder.rebuild()
 		}
 		var snapshot = statsCollector.snapshot()
 		var net = CWNetworkStats()
@@ -654,7 +676,7 @@ final class StreamSession {
 		} else if upscaler.output.isEmpty {
 			upscaleNote = upscaler.preparing ? "on, getting ready" : "on, window not bigger"
 		} else {
-			upscaleNote = "MetalFX to \(upscaler.output)\(upscaler.direct ? "" : " with a copy") (GPU \(String(format: "%.1f", upscaler.gpuMs)) ms)"
+			upscaleNote = "MetalFX to \(upscaler.output)\(upscaler.direct ? "" : " with a copy") (GPU \(String(format: "%.1f", upscaler.gpuMs)) ms, \(upscaler.busySkips) skipped while busy)"
 		}
 		Self.timing.notice("Stats \(line, privacy: .public), smoothing \(smoothingNote, privacy: .public), upscale \(upscaleNote, privacy: .public)\(shieldNote, privacy: .public)")
 	}
@@ -678,7 +700,7 @@ final class StreamSession {
 		keyboardMouse = nil
 		input?.stop()
 		input = nil
-		media.audio.stop()
+		media.audio.finish()
 		micOn = false
 		if let activity { ProcessInfo.processInfo.endActivity(activity) }
 		activity = nil
@@ -691,10 +713,13 @@ final class StreamSession {
 		if internet != nil { cw_session_psn_cancel(h) }
 		// cw_session_free joins libchiaki's thread; never do that on the main thread.
 		let bits = UInt(bitPattern: h)
+		let audio = media.audio
 		DispatchQueue.global(qos: .userInitiated).async { [connecting] in
 			connecting.wait()
 			cw_session_free(OpaquePointer(bitPattern: bits))
 			box?.release()
+			// libchiaki's threads are gone, so nothing can restart the engine now.
+			DispatchQueue.main.async { audio.stopPlayback() }
 		}
 	}
 }

@@ -292,5 +292,28 @@ final class UpscalerTests: XCTestCase {
 		decoder.present(3, input, at: now, pts: .zero, scaled: true)
 		XCTAssertEqual(decoder.droppedOutOfOrder, 1)
 	}
-}
 
+	/// Frames in a rush while two are already on the GPU are skipped ("busy"), never sent out as they are:
+	/// a plain frame among upscaled ones is converted by the display layer instead, and in HDR it can
+	/// differ in brightness, which flickered.
+	func testARushOfFramesIsSkippedNotShownPlain() throws {
+		let upscaler = Upscaler(hdr: true)
+		upscaler.setTarget(width: 3024, height: 1964)
+		let input = try frame(tenBit: true, y: 502, cb: 512, cr: 512, hdr: true)
+		upscaler.enabled = true
+		_ = try run(upscaler, input)
+
+		let group = DispatchGroup()
+		var outcomes: [Upscaler.Outcome] = []
+		for _ in 0..<8 {
+			group.enter()
+			let outcome = upscaler.submit(input) { _, _ in group.leave() }
+			if outcome != .scaling { group.leave() }
+			outcomes.append(outcome)
+		}
+		XCTAssertEqual(group.wait(timeout: .now() + 3), .success)
+		XCTAssertFalse(outcomes.contains(.plain), "\(outcomes)")
+		XCTAssertTrue(outcomes.contains(.busy), "\(outcomes)")
+		XCTAssertEqual(upscaler.busySkips, outcomes.filter { $0 == .busy }.count)
+	}
+}
