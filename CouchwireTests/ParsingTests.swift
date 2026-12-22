@@ -276,3 +276,82 @@ final class PeerWiFiTests: XCTestCase {
 		XCTAssertNotNil(AWDLCounter.sent(), "awdl0 exists on Macs with Wi-Fi")
 	}
 }
+
+/// Blaming AirDrop itself, when it's on for the whole stream. Times and jitter are from the streams of 22 Dec 2026.
+final class AirDropTests: XCTestCase {
+	/// Half-second samples up to `to` s, losing frames in the sample each of `losses` falls in. Returns when it was blamed.
+	private func feed(_ d: inout AirDropDetector, from: Double = 0, to: Double, on: Bool = true, losses: [Double], jitter: Double) -> [Double] {
+		var blamed: [Double] = []
+		var t = from
+		while t < to {
+			let lost = losses.contains { $0 >= t && $0 < t + 0.5 }
+			if d.add(time: t, airDropOn: on, framesLost: lost, jitterMs: jitter) { blamed.append(t) }
+			t += 0.5
+		}
+		return blamed
+	}
+
+	/// 17 minutes of short, scattered stutters that never counted as struggling.
+	func testScatteredStuttersWithAirDropOnAreBlamedOnce() {
+		var d = AirDropDetector()
+		let losses = [39.8, 78.6, 447.2, 465.0, 508.5, 1002.4, 1049.6]
+		XCTAssertEqual(feed(&d, to: 1053, losses: losses, jitter: 9.7), [78.5])
+		XCTAssertTrue(d.suspected)
+	}
+
+	/// The very same stutters slip past the other two detectors, which is why this one exists.
+	func testTheOtherDetectorsMissThem() {
+		let losses = [39.8, 78.6, 447.2, 465.0, 508.5, 1002.4, 1049.6]
+		var peer = PeerWiFiDetector()
+		var struggle = StruggleDetector()
+		var lost = 0
+		for i in 0..<2106 {
+			let t = Double(i) / 2
+			let now = losses.contains { $0 >= t && $0 < t + 0.5 }
+			if now { lost += 4 }
+			_ = peer.add(time: t, linkUsed: true, loss: now)
+			var s = StreamStats.Snapshot()
+			s.framesLost = lost
+			s.pingMs = 5
+			s.pingJitterMs = 9.7
+			struggle.add(s)
+		}
+		XCTAssertFalse(peer.suspected)
+		XCTAssertFalse(struggle.struggling)
+	}
+
+	func testACleanStreamWithAirDropOnIsNotBlamed() {
+		var d = AirDropDetector()
+		XCTAssertEqual(feed(&d, to: 1200, losses: [], jitter: 12), [])
+		XCTAssertFalse(d.suspected)
+	}
+
+	func testLossOnASteadyConnectionIsNotBlamed() {
+		var d = AirDropDetector()
+		XCTAssertEqual(feed(&d, to: 600, losses: [60, 120, 300], jitter: 1.5), [])
+	}
+
+	func testStuttersWithAirDropOffAreNotBlamed() {
+		var d = AirDropDetector()
+		XCTAssertEqual(feed(&d, to: 600, on: false, losses: [60, 120, 300], jitter: 12), [])
+	}
+
+	/// The stream settling, one long burst and bursts far apart each count as at most one.
+	func testNeedsTwoSeparateRecentBursts() {
+		var settling = AirDropDetector()
+		XCTAssertEqual(feed(&settling, to: 300, losses: [2, 60], jitter: 12), [])
+		var long = AirDropDetector()
+		XCTAssertEqual(feed(&long, to: 300, losses: Array(stride(from: 60, to: 90, by: 0.5)), jitter: 12), [])
+		var apart = AirDropDetector()
+		XCTAssertEqual(feed(&apart, to: 900, losses: [60, 700], jitter: 12), [])
+	}
+
+	/// Turning AirDrop off takes the tip away, and turning it back on starts afresh.
+	func testTurningAirDropOffClearsIt() {
+		var d = AirDropDetector()
+		XCTAssertEqual(feed(&d, to: 100, losses: [40, 80], jitter: 9), [80])
+		_ = feed(&d, from: 100, to: 101, on: false, losses: [], jitter: 9)
+		XCTAssertFalse(d.suspected)
+		XCTAssertEqual(feed(&d, from: 101, to: 200, losses: [150], jitter: 9), [])
+	}
+}

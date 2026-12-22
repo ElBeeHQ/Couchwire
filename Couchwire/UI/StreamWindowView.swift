@@ -78,9 +78,9 @@ struct StreamWindowView: View {
 						dismiss: { session.strugglingDismissed = true })
 					.padding(24)
 					.transition(.move(edge: .bottom).combined(with: .opacity))
-				} else if let session = model.session, session.phase == .streaming, session.peerWiFiCausing,
-						  !session.peerWiFiDismissed {
-					PeerWiFiBanner(dismiss: { session.peerWiFiDismissed = true })
+				} else if let session = model.session, session.phase == .streaming,
+						  session.airDropCausing || session.peerWiFiCausing, !session.peerWiFiDismissed {
+					PeerWiFiBanner(airDrop: session.airDropCausing, dismiss: { session.peerWiFiDismissed = true })
 						.padding(24)
 						.transition(.move(edge: .bottom).combined(with: .opacity))
 				} else if let session = model.session, session.phase == .streaming, session.pictureSoft,
@@ -312,8 +312,10 @@ private struct StrugglingBanner: View {
 	}
 }
 
-/// Loss keeps starting while another app uses AirDrop's peer-to-peer Wi-Fi.
+/// Loss keeps coming back while AirDrop is on, or while another app uses its peer-to-peer Wi-Fi.
 private struct PeerWiFiBanner: View {
+	/// AirDrop itself is on, rather than another app using its link.
+	let airDrop: Bool
 	let dismiss: () -> Void
 
 	var body: some View {
@@ -322,8 +324,10 @@ private struct PeerWiFiBanner: View {
 				.font(.title2)
 				.foregroundStyle(.orange)
 			VStack(alignment: .leading, spacing: 2) {
-				Text("Nearby device activity may be affecting Wi-Fi").font(.headline)
-				Text("Stream interruptions coincided with nearby device activity. Try pausing file sharing or turning off AirDrop in Control Centre while you play.")
+				Text(airDrop ? "AirDrop may be interrupting your stream" : "Nearby device activity may be affecting Wi-Fi").font(.headline)
+				Text(airDrop
+					 ? "While AirDrop is on, your Mac’s Wi-Fi keeps leaving your network for a moment to look for nearby devices, which makes the stream stutter. Turn AirDrop off in Control Centre while you play."
+					 : "Stream interruptions coincided with nearby device activity. Try pausing file sharing or turning off AirDrop in Control Centre while you play.")
 					.font(.callout)
 					.foregroundStyle(.secondary)
 					.fixedSize(horizontal: false, vertical: true)

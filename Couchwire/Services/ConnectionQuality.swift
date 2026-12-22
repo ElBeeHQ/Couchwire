@@ -268,6 +268,48 @@ struct PeerWiFiDetector {
 	}
 }
 
+/// Spots AirDrop itself causing the stream's stutters. While AirDrop is on, the radio hops channels the whole
+/// time, so there are no separate uses for `PeerWiFiDetector` to match; and the stutters are too short and
+/// scattered for `StruggleDetector`. What gives it away is frames being lost again while the round trip to the
+/// PS5 is unsteady. On 22 Dec 2026 its jitter was 6–16 ms with AirDrop on, and frames were lost now and then;
+/// with it off, 1–5 ms and none lost.
+struct AirDropDetector {
+	/// Loss in the first seconds is the stream settling.
+	static let grace: Double = 6
+	/// Loss after this long clean starts a new burst.
+	static let quietBefore: Double = 10
+	/// Bursts this close together count towards the tip.
+	static let within: Double = 600
+	static let needed = 2
+	/// A round trip varying this much (ms) points to the radio leaving the channel, not to a one-off loss.
+	static let unsteadyMs: Double = 5
+
+	private var bursts: [Double] = []
+	private var lastLoss = -Double.infinity
+	private(set) var suspected = false
+
+	/// Feed each half-second sample. `framesLost`: whether frames were really lost, not just packets that
+	/// error correction made up for. Returns true when AirDrop has just become the likely cause.
+	mutating func add(time t: Double, airDropOn: Bool, framesLost: Bool, jitterMs: Double) -> Bool {
+		// Turned off: whatever happened before no longer counts.
+		guard airDropOn else {
+			bursts = []
+			suspected = false
+			if framesLost { lastLoss = t }
+			return false
+		}
+		guard framesLost else { return false }
+		let burstStarts = t - lastLoss > Self.quietBefore
+		lastLoss = t
+		guard t >= Self.grace, burstStarts, jitterMs >= Self.unsteadyMs else { return false }
+		bursts.removeAll { t - $0 > Self.within }
+		bursts.append(t)
+		guard !suspected, bursts.count >= Self.needed else { return false }
+		suspected = true
+		return true
+	}
+}
+
 /// Watches a running stream and decides whether it's struggling. Fed the twice-a-second stats.
 struct StruggleDetector {
 	/// Seconds of stats kept.

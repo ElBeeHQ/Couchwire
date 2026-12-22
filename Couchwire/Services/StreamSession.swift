@@ -80,10 +80,13 @@ final class StreamSession {
 	private(set) var airDropMayCause = false
 	/// Loss bursts keep starting while another app uses AirDrop's peer-to-peer Wi-Fi: the tip about it.
 	private(set) var peerWiFiCausing = false
+	/// AirDrop being on keeps making the stream stutter: the same tip, naming AirDrop. Clears once it's turned off.
+	private(set) var airDropCausing = false
 	/// The user closed that tip.
 	var peerWiFiDismissed = false
 	@ObservationIgnored private var awdl = AWDLCounter()
 	@ObservationIgnored private var peerWiFi = PeerWiFiDetector()
+	@ObservationIgnored private var airDrop = AirDropDetector()
 	@ObservationIgnored private var peerLost = 0
 	@ObservationIgnored private var peerHidden: UInt32 = 0
 
@@ -611,20 +614,27 @@ final class StreamSession {
 		}
 	}
 
-	/// Logs what the blip shield did since the last tick, with the PS5's target to see the effect.
-	/// On Wi-Fi: matches loss bursts against peer-to-peer Wi-Fi use (see `PeerWiFiDetector`).
+	/// On Wi-Fi: matches loss bursts against AirDrop being on (see `AirDropDetector`) and against
+	/// peer-to-peer Wi-Fi use (see `PeerWiFiDetector`).
 	private func watchPeerWiFi(_ s: StreamStats.Snapshot, _ net: CWNetworkStats) {
 		guard link != .homeWired else { return }
 		let used = awdl.used()
 		let lost = s.framesLost + s.decodeErrors
-		let loss = s.packetLoss > 0.02 || lost > peerLost || net.shield_hidden > peerHidden
+		let framesLost = lost > peerLost
+		let loss = s.packetLoss > 0.02 || framesLost || net.shield_hidden > peerHidden
 		peerLost = lost
 		peerHidden = net.shield_hidden
-		guard peerWiFi.add(time: CACurrentMediaTime() - startedAt, linkUsed: used, loss: loss) else { return }
+		let time = CACurrentMediaTime() - startedAt
+		if airDrop.add(time: time, airDropOn: Self.airDropOn, framesLost: framesLost, jitterMs: s.pingJitterMs) {
+			Self.timing.notice("Frames keep getting lost with AirDrop on (jitter \(s.pingJitterMs, format: .fixed(precision: 1)) ms), after \(self.elapsed, privacy: .public) s")
+		}
+		if airDrop.suspected != airDropCausing { airDropCausing = airDrop.suspected }
+		guard peerWiFi.add(time: time, linkUsed: used, loss: loss) else { return }
 		Self.timing.notice("Loss started while peer-to-peer Wi-Fi (AirDrop's link) was in use, \(self.peerWiFi.linked, privacy: .public) time(s), after \(self.elapsed, privacy: .public) s")
 		if peerWiFi.suspected { peerWiFiCausing = true }
 	}
 
+	/// Logs what the blip shield did since the last tick, with the PS5's target to see the effect.
 	private func watchShield() {
 		guard shieldOn else { return }
 		let net = lastNet
