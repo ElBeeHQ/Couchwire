@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.2.10: Sound and picture that recover by themselves
+
+*23 December 2026*
+
+Sound, the microphone and the picture now recover by themselves from more interruptions. Couchwire also tells you when AirDrop is making your stream stutter, or when your PS5's Remote Play is stuck.
+
+### Added
+
+- **A tip when AirDrop is making the stream stutter.** While AirDrop is on, your Mac's Wi-Fi keeps leaving your network for a moment to look for nearby devices, and video gets lost. When stutters keep coming back with AirDrop on, Couchwire now says so. The tip goes away once you turn AirDrop off.
+- **A clear message when the PS5's Remote Play is stuck.** Sometimes the PS5 answers but never starts the stream. Couchwire used to wait about 45 seconds and then show an unknown error. It now stops after about 10 seconds and suggests checking the TV or restarting the PS5.
+
+### Improved
+
+- **Mouse look is steadier.** The same movement now turns the camera at the same speed on a trackpad or a fast gaming mouse, and slower movements turn it further. Trackpads in particular no longer feel slow or shaky.
+- **Keys and buttons can't get stuck down.** Anything you're holding is let go when you switch app, window or Space, open a menu, or go in or out of full screen, and you get your pointer back.
+- **Bluetooth headsets sound normal again soon after muting.** Couchwire lets go of a Bluetooth microphone 5 seconds after you mute it, instead of 5 minutes, so the game stops sounding muffled.
+- **The PS and mute buttons respond promptly over Bluetooth**, even while Couchwire is sending rumble and trigger effects to a DualSense.
+- **The latency figure in the performance panel is more accurate** when smoothing or MetalFX is on.
+
+### Fixed
+
+- **Game sound carries on when you change audio device.** Plugging in headphones or connecting AirPods could leave the game silent, or stop the microphone, until the next stream. Both now start again by themselves. If the microphone can't, Couchwire shows it as muted and says so.
+- **A frozen picture recovers by itself.** If video keeps arriving but nothing reaches the screen, Couchwire restarts its video decoder.
+- **No more flicker in HDR with MetalFX.** When frames arrived in a rush, some were shown without upscaling at a slightly different brightness. They're now skipped.
+- **Fewer clicks in the sound** when it catches up after a network delay.
+- **Consoles are found again after your Mac changes network**, including when you plug in Ethernet.
+- **Swapping controllers lets go of the old one fully.** Its motion sensors could keep feeding the stream alongside the new one.
+
 ## v0.2.9: Keyboard and mouse
 
 *1 December 2026*
