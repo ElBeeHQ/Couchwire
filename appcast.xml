@@ -3,6 +3,44 @@
     <channel>
         <title>Couchwire</title>
         <item>
+            <title>0.2.10</title>
+            <pubDate>Wed, 23 Dec 2026 04:07:22 +0000</pubDate>
+            <link>https://github.com/ElBeeHQ/Couchwire</link>
+            <sparkle:version>0.2.10</sparkle:version>
+            <sparkle:shortVersionString>0.2.10</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[# Couchwire 0.2.10: Sound and picture that recover by themselves
+
+*23 December 2026*
+
+Sound, the microphone and the picture now recover by themselves from more interruptions. Couchwire also tells you when AirDrop is making your stream stutter, or when your PS5's Remote Play is stuck.
+
+### Added
+
+- **A tip when AirDrop is making the stream stutter.** While AirDrop is on, your Mac's Wi-Fi keeps leaving your network for a moment to look for nearby devices, and video gets lost. When stutters keep coming back with AirDrop on, Couchwire now says so. The tip goes away once you turn AirDrop off.
+- **A clear message when the PS5's Remote Play is stuck.** Sometimes the PS5 answers but never starts the stream. Couchwire used to wait about 45 seconds and then show an unknown error. It now stops after about 10 seconds and suggests checking the TV or restarting the PS5.
+
+### Improved
+
+- **Mouse look is steadier.** The same movement now turns the camera at the same speed on a trackpad or a fast gaming mouse, and slower movements turn it further. Trackpads in particular no longer feel slow or shaky.
+- **Keys and buttons can't get stuck down.** Anything you're holding is let go when you switch app, window or Space, open a menu, or go in or out of full screen, and you get your pointer back.
+- **Bluetooth headsets sound normal again soon after muting.** Couchwire lets go of a Bluetooth microphone 5 seconds after you mute it, instead of 5 minutes, so the game stops sounding muffled.
+- **The PS and mute buttons respond promptly over Bluetooth**, even while Couchwire is sending rumble and trigger effects to a DualSense.
+- **The latency figure in the performance panel is more accurate** when smoothing or MetalFX is on.
+
+### Fixed
+
+- **Game sound carries on when you change audio device.** Plugging in headphones or connecting AirPods could leave the game silent, or stop the microphone, until the next stream. Both now start again by themselves. If the microphone can't, Couchwire shows it as muted and says so.
+- **A frozen picture recovers by itself.** If video keeps arriving but nothing reaches the screen, Couchwire restarts its video decoder.
+- **No more flicker in HDR with MetalFX.** When frames arrived in a rush, some were shown without upscaling at a slightly different brightness. They're now skipped.
+- **Fewer clicks in the sound** when it catches up after a network delay.
+- **Consoles are found again after your Mac changes network**, including when you plug in Ethernet.
+- **Swapping controllers lets go of the old one fully.** Its motion sensors could keep feeding the stream alongside the new one.
+]]></description>
+            <enclosure url="https://github.com/ElBeeHQ/Couchwire/releases/download/v0.2.10/Couchwire-0.2.10.dmg" length="7293012" type="application/octet-stream" sparkle:edSignature="KcqxWRDzYQeH4a7m63o9//VHYqwTFLNCKbvJXCVIeBxTGRSjvMFRdTASDjfF4FgJBeAYbe7tG0VXru9ziCqkBw=="/>
+        </item>
+        <item>
             <title>0.2.9</title>
             <pubDate>Tue, 01 Dec 2026 09:33:26 +0000</pubDate>
             <link>https://github.com/ElBeeHQ/Couchwire</link>
@@ -48,28 +86,6 @@ The PS5 streams at 1080p at most, which macOS stretches to fill a Retina screen 
 - **Pairing no longer quits Couchwire.** If the PS5 couldn't be reached when you clicked Pair, for example because macOS had blocked Couchwire's Local Network access, the app closed straight away. Now it stays open and says the PS5 didn't answer, with a pointer to the Local Network setting, instead of saying the code was wrong.
 ]]></description>
             <enclosure url="https://github.com/ElBeeHQ/Couchwire/releases/download/v0.2.8/Couchwire-0.2.8.dmg" length="7213152" type="application/octet-stream" sparkle:edSignature="nZaG7H4kK+p+U0XYe6jEu6Oe7leYTpHkcwut9vjOgIDBInbqzhrE8gQBlAJLZCBJbSJyz5navUxjxpSUQzbCAg=="/>
-        </item>
-        <item>
-            <title>0.2.7</title>
-            <pubDate>Wed, 25 Nov 2026 21:25:07 +0000</pubDate>
-            <link>https://github.com/ElBeeHQ/Couchwire</link>
-            <sparkle:version>0.2.7</sparkle:version>
-            <sparkle:shortVersionString>0.2.7</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="markdown"><![CDATA[# Couchwire 0.2.7: Cleaner cancels over the internet
-
-*25 November 2026*
-
-Cancelling an internet connect no longer leaves part of it running in the background, and the code behind it gets a tidy.
-
-### Fixed
-
-- **Cancelling an internet connect cleans up fully.** If you cancelled, or Couchwire asked your PS5 again, at the very moment the PS5 answered over PlayStation Network, the connection being set up couldn't be closed and stayed in memory until you quit. It's now closed like any other. The fix is in chiaki-ng, the Remote Play library Couchwire is built on.
-- **Unexpected replies from PlayStation Network are handled the same way.** In the same library, an unexpected or malformed reply while setting up the connection also left it impossible to close, and one kind was even reported as success.
-- **Your console's name stays out of the Mac's log** when a connect fails, finishing a change from 0.2.6.
-]]></description>
-            <enclosure url="https://github.com/ElBeeHQ/Couchwire/releases/download/v0.2.7/Couchwire-0.2.7.dmg" length="7182770" type="application/octet-stream" sparkle:edSignature="qvE3pTOvc7fGIxReO8kLNk7ZXR4wYq60/9h1prbGs6pdMx9qgS+eA2ie6+Ss4YQ0P36XM+m9a0YRoGsRisafCg=="/>
         </item>
     </channel>
 </rss>
